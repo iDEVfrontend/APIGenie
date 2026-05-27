@@ -1,0 +1,191 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id           String    @id @default(uuid()) @db.Uuid
+  email        String    @unique
+  passwordHash String    @map("password_hash")
+  fullName     String?   @map("full_name")
+  role         String    @default("user")
+  isActive     Boolean   @default(true) @map("is_active")
+  createdAt    DateTime  @default(now()) @map("created_at")
+  updatedAt    DateTime  @updatedAt @map("updated_at")
+  projects     Project[]
+  refreshTokens RefreshToken[]
+
+  @@map("users")
+}
+
+model RefreshToken {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  tokenHash String   @map("token_hash")
+  userAgent String?  @map("user_agent")
+  ipAddress String?  @map("ip_address")
+  expiresAt DateTime @map("expires_at")
+  revokedAt DateTime? @map("revoked_at")
+  createdAt DateTime @default(now()) @map("created_at")
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([tokenHash])
+  @@map("refresh_tokens")
+}
+
+model Project {
+  id          String             @id @default(uuid()) @db.Uuid
+  name        String
+  description String?
+  environment String
+  baseUrl     String             @map("base_url")
+  status      String             @default("active")
+  createdBy   String             @map("created_by") @db.Uuid
+  createdAt   DateTime           @default(now()) @map("created_at")
+  updatedAt   DateTime           @updatedAt @map("updated_at")
+  closedAt    DateTime?          @map("closed_at")
+  creator     User               @relation(fields: [createdBy], references: [id], onDelete: Cascade)
+  endpoints   Endpoint[]
+  policies    ValidationPolicy[]
+  reports     Report[]
+
+  @@index([createdBy])
+  @@map("projects")
+}
+
+model Endpoint {
+  id          String             @id @default(uuid()) @db.Uuid
+  projectId   String             @map("project_id") @db.Uuid
+  name        String?
+  method      String
+  url         String
+  curlRaw     String?            @map("curl_raw")
+  headers     Json               @default("{}")
+  queryParams Json               @default("{}") @map("query_params")
+  body        Json?
+  authType    String?            @map("auth_type")
+  contentType String?            @map("content_type")
+  scenarioModel Json?            @map("scenario_model")
+  createdAt   DateTime           @default(now()) @map("created_at")
+  updatedAt   DateTime           @updatedAt @map("updated_at")
+  project     Project            @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  policies    ValidationPolicy[]
+  testRuns    TestRun[]
+
+  @@index([projectId])
+  @@map("endpoints")
+}
+
+model ValidationPolicy {
+  id         String    @id @default(uuid()) @db.Uuid
+  projectId  String?   @map("project_id") @db.Uuid
+  endpointId String?   @map("endpoint_id") @db.Uuid
+  name       String
+  scope      String    @default("project")
+  rules      Json      @default("{}")
+  isActive   Boolean   @default(true) @map("is_active")
+  createdAt  DateTime  @default(now()) @map("created_at")
+  updatedAt  DateTime  @updatedAt @map("updated_at")
+  project    Project?  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  endpoint   Endpoint? @relation(fields: [endpointId], references: [id], onDelete: Cascade)
+
+  @@index([projectId])
+  @@index([endpointId])
+  @@map("validation_policies")
+}
+
+model PayloadLibrary {
+  id        String   @id @default(uuid()) @db.Uuid
+  name      String
+  category  String
+  payloads  Json     @default("[]")
+  version   String   @default("1.0.0")
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([category])
+  @@map("payload_libraries")
+}
+
+model TestRun {
+  id              String       @id @default(uuid()) @db.Uuid
+  endpointId      String       @map("endpoint_id") @db.Uuid
+  status          String       @default("pending")
+  totalTests      Int          @default(0) @map("total_tests")
+  passedTests     Int          @default(0) @map("passed_tests")
+  failedTests     Int          @default(0) @map("failed_tests")
+  durationMs      Int?         @map("duration_ms")
+  effectivePolicy Json?        @map("effective_policy")
+  aiSuggestions   Json?        @map("ai_suggestions")
+  startedAt       DateTime?    @map("started_at")
+  executedAt      DateTime?    @map("executed_at")
+  createdAt       DateTime     @default(now()) @map("created_at")
+  endpoint        Endpoint     @relation(fields: [endpointId], references: [id], onDelete: Cascade)
+  results         TestResult[]
+  findings        Finding[]
+  reports         Report[]
+
+  @@index([endpointId])
+  @@map("test_runs")
+}
+
+model TestResult {
+  id               String    @id @default(uuid()) @db.Uuid
+  testRunId        String    @map("test_run_id") @db.Uuid
+  testType         String    @map("test_type")
+  scenario         String
+  status           String
+  responseCode     Int?      @map("response_code")
+  responseTime     Int?      @map("response_time")
+  evidence         String?
+  requestSnapshot  Json?     @map("request_snapshot")
+  responseSnapshot Json?     @map("response_snapshot")
+  createdAt        DateTime  @default(now()) @map("created_at")
+  testRun          TestRun   @relation(fields: [testRunId], references: [id], onDelete: Cascade)
+  findings         Finding[]
+
+  @@index([testRunId])
+  @@map("test_results")
+}
+
+model Finding {
+  id               String      @id @default(uuid()) @db.Uuid
+  testRunId        String      @map("test_run_id") @db.Uuid
+  testResultId     String?     @map("test_result_id") @db.Uuid
+  issue            String
+  severity         String
+  evidence         String?
+  impact           String?
+  recommendation   String?
+  details          Json?
+  aiSummary        String?     @map("ai_summary")
+  affectedEndpoint String?     @map("affected_endpoint")
+  scenario         String?
+  createdAt        DateTime    @default(now()) @map("created_at")
+  testRun          TestRun     @relation(fields: [testRunId], references: [id], onDelete: Cascade)
+  testResult       TestResult? @relation(fields: [testResultId], references: [id], onDelete: SetNull)
+
+  @@index([testRunId])
+  @@index([severity])
+  @@map("findings")
+}
+
+model Report {
+  id          String   @id @default(uuid()) @db.Uuid
+  projectId   String   @map("project_id") @db.Uuid
+  testRunId   String?  @map("test_run_id") @db.Uuid
+  format      String
+  content     String
+  generatedAt DateTime @default(now()) @map("generated_at")
+  project     Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  testRun     TestRun? @relation(fields: [testRunId], references: [id], onDelete: SetNull)
+
+  @@index([projectId])
+  @@map("reports")
+}

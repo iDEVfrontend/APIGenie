@@ -1,0 +1,2115 @@
+'use client';
+
+import { Fragment, FormEvent, useEffect, useMemo, useState } from 'react';
+import { ChevronDown, Download, Edit3, FileText, LogOut, MoreVertical, Play, Plus, RefreshCw, Shield, Trash2, Wand2 } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { Input, Textarea } from '@/components/ui/input';
+import { Select } from '@/components/ui/select';
+import { StatusBadge } from '@/components/ui/status-badge';
+import { clearSession, getRefreshToken } from '@/lib/storage';
+import { CoverageSummary, Endpoint, Finding, Project, Report, TestRun, User } from '@/lib/types';
+import { createEndpoint, deleteEndpoint, listEndpoints, updateEndpoint } from '@/services/endpoints.service';
+import { logout } from '@/services/auth.service';
+import { createProject, deleteProject, listProjects, updateProject } from '@/services/projects.service';
+import { createReport, listReports } from '@/services/reports.service';
+import { getBusinessRuleAiStatus, runValidation, translateBusinessRequirements } from '@/services/testing.service';
+import { getRequestReadiness, listValidationPolicies, upsertValidationPolicy } from '@/services/validation-policies.service';
+
+export function Dashboard({
+  user,
+  startOnCreateProject = false,
+  onLogout,
+}: {
+  user: User;
+  startOnCreateProject?: boolean;
+  onLogout: () => void;
+}) {
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [endpoints, setEndpoints] = useState<Endpoint[]>([]);
+  const [reports, setReports] = useState<Report[]>([]);
+  const [selectedProjectId, setSelectedProjectId] = useState('');
+  const [selectedEndpointId, setSelectedEndpointId] = useState('');
+  const [expandedProjectId, setExpandedProjectId] = useState('');
+  const [testRun, setTestRun] = useState<TestRun | null>(null);
+  const [message, setMessage] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [validating, setValidating] = useState(false);
+  const [validationProgress, setValidationProgress] = useState(0);
+  const [validationStage, setValidationStage] = useState('');
+  const [showCreateProjectScreen, setShowCreateProjectScreen] = useState(startOnCreateProject);
+  const [addRequestProjectId, setAddRequestProjectId] = useState<string | null>(null);
+  const [endpointPendingEdit, setEndpointPendingEdit] = useState<Endpoint | null>(null);
+  const [endpointPendingDelete, setEndpointPendingDelete] = useState<Endpoint | null>(null);
+  const [projectPendingDelete, setProjectPendingDelete] = useState<Project | null>(null);
+  const [policyEditorOpen, setPolicyEditorOpen] = useState(false);
+
+  const selectedProject = useMemo(
+    () => projects.find((project) => project.id === selectedProjectId) ?? null,
+    [projects, selectedProjectId],
+  );
+  const selectedEndpoint = useMemo(
+    () => endpoints.find((endpoint) => endpoint.id === selectedEndpointId) ?? null,
+    [endpoints, selectedEndpointId],
+  );
+
+  useEffect(() => {
+    void loadProjects();
+  }, []);
+
+  useEffect(() => {
+    if (selectedProjectId) {
+      void loadEndpoints(selectedProjectId);
+      void loadReports(selectedProjectId);
+    } else {
+      setEndpoints([]);
+      setReports([]);
+    }
+  }, [selectedProjectId]);
+
+  useEffect(() => {
+    if (!validating) return;
+    const stages = [
+      { progress: 10, label: 'Preparing request' },
+      { progress: 24, label: 'Checking target safety' },
+      { progress: 38, label: 'Running baseline' },
+      { progress: 56, label: 'Running functional checks' },
+      { progress: 72, label: 'Running security checks' },
+      { progress: 86, label: 'Running performance probes' },
+      { progress: 94, label: 'Generating findings' },
+    ];
+    let index = 0;
+    setValidationProgress(6);
+    setValidationStage(stages[0].label);
+    const timer = window.setInterval(() => {
+      index = Math.min(index + 1, stages.length - 1);
+      setValidationProgress((current) => Math.max(current, stages[index].progress));
+      setValidationStage(stages[index].label);
+    }, 1200);
+    return () => window.clearInterval(timer);
+  }, [validating]);
+
+  async function loadProjects() {
+    setLoading(true);
+    try {
+      const data = await listProjects();
+      setProjects(data);
+      if (!selectedProjectId && data[0]) {
+        setSelectedProjectId(data[0].id);
+        setExpandedProjectId(data[0].id);
+      }
+    } catch (caught) {
+      showError(caught);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function loadEndpoints(projectId: string) {
+    try {
+      const data = await listEndpoints(projectId);
+      setEndpoints(data);
+      setSelectedEndpointId(data[0]?.id ?? '');
+    } catch (caught) {
+      showError(caught);
+    }
+  }
+
+  async function loadReports(projectId: string) {
+    try {
+      setReports(await listReports(projectId));
+    } catch (caught) {
+      showError(caught);
+    }
+  }
+
+  async function signOut() {
+    const refreshToken = getRefreshToken();
+    if (refreshToken) {
+      try {
+        await logout(refreshToken);
+      } catch {
+        // Local session cleanup should still proceed.
+      }
+    }
+    clearSession();
+    onLogout();
+  }
+
+  function showError(caught: unknown) {
+    setMessage(caught instanceof Error ? caught.message : 'Request failed');
+  }
+
+  function handleProjectCreated(project: Project, messageText = 'Project created successfully.') {
+    setProjects((current) => [project, ...current.filter((item) => item.id !== project.id)]);
+    setSelectedProjectId(project.id);
+    setExpandedProjectId(project.id);
+    setSelectedEndpointId('');
+    setTestRun(null);
+    setMessage(messageText);
+  }
+
+  if (showCreateProjectScreen) {
+    return (
+      <main className="min-h-screen bg-surface">
+        <DashboardHeader user={user} onLogout={signOut} />
+        <div className="mx-auto flex max-w-3xl items-center px-5 py-10">
+          <div className="w-full">
+            {message && (
+              <div className="mb-4 flex items-center justify-between rounded-md border border-border bg-white px-4 py-3 text-sm shadow-soft">
+                <span>{message}</span>
+                <Button variant="ghost" onClick={() => setMessage('')}>
+                  Dismiss
+                </Button>
+              </div>
+            )}
+            <ProjectForm
+              title="Create your first project"
+              submitLabel="Create project and continue"
+              onCancel={projects.length > 0 ? () => setShowCreateProjectScreen(false) : undefined}
+              onCreated={(project) => {
+                handleProjectCreated(project, 'Project created successfully.');
+                setShowCreateProjectScreen(false);
+              }}
+              onError={showError}
+            />
+          </div>
+        </div>
+      </main>
+    );
+  }
+
+  return (
+    <main className="min-h-screen bg-surface">
+      <DashboardHeader user={user} onLogout={signOut} />
+
+      <div className="mx-auto grid max-w-7xl gap-5 px-5 py-5 lg:grid-cols-[320px_1fr]">
+        <aside>
+          <ProjectSidebar
+            projects={projects}
+            endpoints={endpoints}
+            selectedProjectId={selectedProjectId}
+            expandedProjectId={expandedProjectId}
+            selectedEndpointId={selectedEndpointId}
+            loading={loading}
+            onRefreshProjects={loadProjects}
+            onCreateProject={() => setShowCreateProjectScreen(true)}
+            onAddRequest={(projectId) => {
+              setExpandedProjectId(projectId);
+              if (selectedProjectId !== projectId) {
+                setSelectedProjectId(projectId);
+              }
+              setSelectedEndpointId('');
+              setTestRun(null);
+              setAddRequestProjectId(projectId);
+            }}
+            onRenameProject={async (project) => {
+              const nextName = window.prompt('Rename project', project.name);
+              if (!nextName || nextName.trim() === project.name) return;
+              try {
+                const updated = await updateProject(project.id, { name: nextName.trim() });
+                setProjects((current) => current.map((item) => (item.id === updated.id ? updated : item)));
+                setMessage('Project renamed successfully.');
+              } catch (caught) {
+                showError(caught);
+              }
+            }}
+            onDeleteProject={async (project) => {
+              setProjectPendingDelete(project);
+            }}
+            onEditEndpoint={(endpoint) => setEndpointPendingEdit(endpoint)}
+            onDeleteEndpoint={(endpoint) => setEndpointPendingDelete(endpoint)}
+            onSelectProject={(projectId) => {
+              if (expandedProjectId === projectId) {
+                setExpandedProjectId('');
+                return;
+              }
+              setExpandedProjectId(projectId);
+              if (selectedProjectId !== projectId) {
+                setSelectedProjectId(projectId);
+                setSelectedEndpointId('');
+                setTestRun(null);
+              }
+            }}
+            onSelectEndpoint={setSelectedEndpointId}
+          />
+        </aside>
+
+        <section className="space-y-5">
+          {message && (
+            <div className="flex items-center justify-between rounded-md border border-border bg-white px-4 py-3 text-sm shadow-soft">
+              <span>{message}</span>
+              <Button variant="ghost" onClick={() => setMessage('')}>
+                Dismiss
+              </Button>
+            </div>
+          )}
+
+          <EndpointWorkspace
+            project={selectedProject}
+            selectedEndpoint={selectedEndpoint}
+            hasValidationResults={Boolean(testRun)}
+            onConfigurePolicy={() => setPolicyEditorOpen(true)}
+            onClearResults={() => {
+              setTestRun(null);
+              setMessage('Current validation results cleared.');
+            }}
+            onRun={async () => {
+              if (!selectedEndpointId) return;
+              setLoading(true);
+              setValidating(true);
+              setValidationProgress(4);
+              setValidationStage('Starting validation');
+              setMessage('Running validation...');
+              try {
+                const result = await runValidation(selectedEndpointId);
+                setValidationProgress(100);
+                setValidationStage('Validation complete');
+                setTestRun(result);
+                setMessage(`Validation completed: ${result.passedTests} passed, ${result.failedTests} failed.`);
+              } catch (caught) {
+                setValidationProgress(100);
+                setValidationStage('Validation failed');
+                showError(caught);
+              } finally {
+                setLoading(false);
+                window.setTimeout(() => {
+                  setValidating(false);
+                  setValidationProgress(0);
+                  setValidationStage('');
+                }, 900);
+              }
+            }}
+            loading={loading}
+            validating={validating}
+            validationProgress={validationProgress}
+            validationStage={validationStage}
+          />
+          <ResultsPanel testRun={testRun} />
+          <ReportsPanel
+            project={selectedProject}
+            testRun={testRun}
+            reports={reports}
+            onCreated={(report) => setReports((current) => [report, ...current])}
+            onError={showError}
+          />
+        </section>
+      </div>
+
+      {addRequestProjectId && (
+        <AddRequestModal
+          project={projects.find((project) => project.id === addRequestProjectId) ?? null}
+          onClose={() => setAddRequestProjectId(null)}
+          onCreated={(endpoint) => {
+            if (endpoint.projectId === selectedProjectId) {
+              setEndpoints((current) => [endpoint, ...current]);
+            }
+            setSelectedProjectId(endpoint.projectId);
+            setExpandedProjectId(endpoint.projectId);
+            setSelectedEndpointId(endpoint.id);
+            setTestRun(null);
+            setAddRequestProjectId(null);
+            setMessage('Request added successfully.');
+          }}
+          onError={showError}
+        />
+      )}
+
+      {projectPendingDelete && (
+        <DeleteProjectModal
+          project={projectPendingDelete}
+          onCancel={() => setProjectPendingDelete(null)}
+          onConfirm={async () => {
+            const project = projectPendingDelete;
+            if (!project) return;
+            try {
+              await deleteProject(project.id);
+              const remainingProjects = projects.filter((item) => item.id !== project.id);
+              setProjects(remainingProjects);
+              if (selectedProjectId === project.id) {
+                const nextProject = remainingProjects[0];
+                setSelectedProjectId(nextProject?.id ?? '');
+                setExpandedProjectId(nextProject?.id ?? '');
+                setSelectedEndpointId('');
+                setEndpoints([]);
+                setReports([]);
+                setTestRun(null);
+              }
+              setProjectPendingDelete(null);
+              setMessage('Project deleted successfully.');
+            } catch (caught) {
+              showError(caught);
+            }
+          }}
+        />
+      )}
+
+      {endpointPendingEdit && (
+        <EditRequestModal
+          endpoint={endpointPendingEdit}
+          onClose={() => setEndpointPendingEdit(null)}
+          onUpdated={(endpoint) => {
+            setEndpoints((current) => current.map((item) => (item.id === endpoint.id ? endpoint : item)));
+            setSelectedEndpointId(endpoint.id);
+            setTestRun(null);
+            setEndpointPendingEdit(null);
+            setMessage('Request updated successfully.');
+          }}
+          onError={showError}
+        />
+      )}
+
+      {endpointPendingDelete && (
+        <DeleteRequestModal
+          endpoint={endpointPendingDelete}
+          onCancel={() => setEndpointPendingDelete(null)}
+          onConfirm={async () => {
+            const endpoint = endpointPendingDelete;
+            if (!endpoint) return;
+            try {
+              await deleteEndpoint(endpoint.id);
+              const remainingEndpoints = endpoints.filter((item) => item.id !== endpoint.id);
+              setEndpoints(remainingEndpoints);
+              if (selectedEndpointId === endpoint.id) {
+                setSelectedEndpointId(remainingEndpoints[0]?.id ?? '');
+                setTestRun(null);
+              }
+              setEndpointPendingDelete(null);
+              setMessage('Request deleted successfully.');
+            } catch (caught) {
+              showError(caught);
+            }
+          }}
+        />
+      )}
+
+      {policyEditorOpen && selectedProject && (
+        <PolicyEditorModal
+          project={selectedProject}
+          endpoint={selectedEndpoint}
+          onClose={() => setPolicyEditorOpen(false)}
+          onSaved={() => {
+            setPolicyEditorOpen(false);
+            setTestRun(null);
+            setMessage('Validation policy saved. Current results cleared.');
+          }}
+          onError={showError}
+        />
+      )}
+    </main>
+  );
+}
+
+function DashboardHeader({ user, onLogout }: { user: User; onLogout: () => void }) {
+  return (
+    <header className="border-b border-border bg-white">
+      <div className="mx-auto flex max-w-7xl items-center justify-between px-5 py-4">
+        <div className="flex items-center gap-3">
+          <div className="flex h-10 w-10 items-center justify-center rounded-md bg-teal-50 text-accent">
+            <Shield size={22} />
+          </div>
+          <div>
+            <h1 className="text-lg font-semibold">APIGenie</h1>
+            <p className="text-sm text-muted">{user.email}</p>
+          </div>
+        </div>
+        <Button variant="secondary" onClick={onLogout}>
+          <LogOut size={16} />
+          Logout
+        </Button>
+      </div>
+    </header>
+  );
+}
+
+function ProjectSidebar({
+  projects,
+  endpoints,
+  selectedProjectId,
+  expandedProjectId,
+  selectedEndpointId,
+  loading,
+  onRefreshProjects,
+  onCreateProject,
+  onAddRequest,
+  onRenameProject,
+  onDeleteProject,
+  onEditEndpoint,
+  onDeleteEndpoint,
+  onSelectProject,
+  onSelectEndpoint,
+}: {
+  projects: Project[];
+  endpoints: Endpoint[];
+  selectedProjectId: string;
+  expandedProjectId: string;
+  selectedEndpointId: string;
+  loading: boolean;
+  onRefreshProjects: () => void;
+  onCreateProject: () => void;
+  onAddRequest: (projectId: string) => void;
+  onRenameProject: (project: Project) => void;
+  onDeleteProject: (project: Project) => void;
+  onEditEndpoint: (endpoint: Endpoint) => void;
+  onDeleteEndpoint: (endpoint: Endpoint) => void;
+  onSelectProject: (id: string) => void;
+  onSelectEndpoint: (id: string) => void;
+}) {
+  const [openMenuProjectId, setOpenMenuProjectId] = useState<string | null>(null);
+  const [openMenuEndpointId, setOpenMenuEndpointId] = useState<string | null>(null);
+
+  return (
+    <nav className="sticky top-5 rounded-lg border border-border bg-white p-4 shadow-soft">
+      <div className="mb-3 flex items-center justify-between">
+        <h2 className="font-semibold">Projects</h2>
+        <div className="flex gap-1">
+          <Button variant="ghost" onClick={onRefreshProjects} disabled={loading} title="Refresh projects">
+            <RefreshCw size={16} />
+          </Button>
+          <Button variant="ghost" onClick={onCreateProject} title="Create project">
+            <Plus size={16} />
+          </Button>
+        </div>
+      </div>
+
+      <div className="space-y-2">
+        {projects.map((project) => {
+          const isSelected = project.id === selectedProjectId;
+          const isExpanded = project.id === expandedProjectId;
+          return (
+            <div key={project.id} className="rounded-md border border-border bg-white">
+              <div
+                className={`relative flex items-center gap-1 rounded-md ${
+                  isSelected ? 'bg-teal-50 text-teal-950' : 'hover:bg-surface'
+                }`}
+              >
+                <button
+                  className="flex min-w-0 flex-1 items-center gap-2 px-3 py-2 text-left text-sm"
+                  onClick={() => onSelectProject(project.id)}
+                >
+                  <ChevronDown
+                    size={15}
+                    className={`shrink-0 transition ${isExpanded ? 'rotate-0' : '-rotate-90'}`}
+                    aria-hidden="true"
+                  />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate font-medium">{project.name}</span>
+                    <span className="text-xs text-muted">{project.environment}</span>
+                  </span>
+                </button>
+                <button
+                  className="mr-1 rounded p-1.5 hover:bg-white"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    setOpenMenuProjectId(openMenuProjectId === project.id ? null : project.id);
+                  }}
+                  title="Project actions"
+                >
+                  <MoreVertical size={16} />
+                </button>
+
+                {openMenuProjectId === project.id && (
+                  <div className="absolute right-2 top-10 z-20 w-52 rounded-md border border-border bg-white py-1 text-sm shadow-soft">
+                    <button
+                      className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-surface"
+                      onClick={() => {
+                        setOpenMenuProjectId(null);
+                        onAddRequest(project.id);
+                      }}
+                    >
+                      <Plus size={15} />
+                      Add request
+                    </button>
+                    <button
+                      className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-surface"
+                      onClick={() => {
+                        setOpenMenuProjectId(null);
+                        onRenameProject(project);
+                      }}
+                    >
+                      <Edit3 size={15} />
+                      Rename project
+                    </button>
+                    <button
+                      className="flex w-full items-center gap-2 px-3 py-2 text-left text-danger hover:bg-red-50"
+                      onClick={() => {
+                        setOpenMenuProjectId(null);
+                        onDeleteProject(project);
+                      }}
+                    >
+                      <Trash2 size={15} />
+                      Delete project
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {isExpanded && (
+                <div className="border-t border-border bg-surface/60 px-2 py-2">
+                  <div className="ml-3 border-l border-border pl-3">
+                    {endpoints.map((endpoint) => (
+                      <div
+                        key={endpoint.id}
+                        className={`group relative flex w-full items-center gap-1 rounded-md text-xs ${
+                          endpoint.id === selectedEndpointId ? 'bg-white text-teal-950 shadow-sm' : 'hover:bg-white'
+                        }`}
+                      >
+                        <span className="absolute -left-3 top-1/2 h-px w-3 bg-border" aria-hidden="true" />
+                        <button
+                          className="flex min-w-0 flex-1 items-center gap-2 px-2 py-2 text-left"
+                          onClick={() => onSelectEndpoint(endpoint.id)}
+                        >
+                          <span className="shrink-0 rounded border border-border bg-white px-1.5 py-0.5 font-semibold text-[10px]">
+                            {endpoint.method}
+                          </span>
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate font-medium">{endpoint.name || 'Untitled request'}</span>
+                            <span className="block truncate text-[11px] text-muted">{endpoint.url}</span>
+                          </span>
+                        </button>
+                        <button
+                          className="mr-1 rounded p-1.5 opacity-80 hover:bg-surface"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            setOpenMenuEndpointId(openMenuEndpointId === endpoint.id ? null : endpoint.id);
+                          }}
+                          title="Request actions"
+                        >
+                          <MoreVertical size={14} />
+                        </button>
+                        {openMenuEndpointId === endpoint.id && (
+                          <div className="absolute right-1 top-9 z-20 w-44 rounded-md border border-border bg-white py-1 text-sm shadow-soft">
+                            <button
+                              className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-surface"
+                              onClick={() => {
+                                setOpenMenuEndpointId(null);
+                                onEditEndpoint(endpoint);
+                              }}
+                            >
+                              <Edit3 size={15} />
+                              Edit request
+                            </button>
+                            <button
+                              className="flex w-full items-center gap-2 px-3 py-2 text-left text-danger hover:bg-red-50"
+                              onClick={() => {
+                                setOpenMenuEndpointId(null);
+                                onDeleteEndpoint(endpoint);
+                              }}
+                            >
+                              <Trash2 size={15} />
+                              Delete request
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                    {endpoints.length === 0 && <p className="text-xs text-muted">No endpoints yet.</p>}
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })}
+        {projects.length === 0 && <p className="text-sm text-muted">No projects yet.</p>}
+      </div>
+    </nav>
+  );
+}
+
+function ProjectForm({
+  title = 'Create project',
+  submitLabel = 'Create project',
+  onCancel,
+  onCreated,
+  onError,
+}: {
+  title?: string;
+  submitLabel?: string;
+  onCancel?: () => void;
+  onCreated: (project: Project) => void;
+  onError: (caught: unknown) => void;
+}) {
+  const [name, setName] = useState('');
+  const [description, setDescription] = useState('');
+  const [environment, setEnvironment] = useState('qa');
+  const [baseUrl, setBaseUrl] = useState('');
+  const [loading, setLoading] = useState(false);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    setLoading(true);
+    try {
+      const project = await createProject({ name, description, environment, baseUrl });
+      setName('');
+      setDescription('');
+      setBaseUrl('');
+      onCreated(project);
+    } catch (caught) {
+      onError(caught);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  return (
+    <section className="rounded-lg border border-border bg-white p-4 shadow-soft">
+      <div className="mb-3 flex items-center justify-between gap-3">
+        <h2 className="font-semibold">{title}</h2>
+        {onCancel && (
+          <Button type="button" variant="ghost" onClick={onCancel}>
+            Back to dashboard
+          </Button>
+        )}
+      </div>
+      <form className="space-y-3" onSubmit={submit}>
+        <Input placeholder="Project name" value={name} onChange={(event) => setName(event.target.value)} required />
+        <Input
+          placeholder="Description"
+          value={description}
+          onChange={(event) => setDescription(event.target.value)}
+        />
+        <Select value={environment} onChange={(event) => setEnvironment(event.target.value)}>
+          <option value="qa">QA</option>
+          <option value="staging">Staging</option>
+          <option value="production">Production</option>
+          <option value="development">Development</option>
+        </Select>
+        <Input
+          placeholder="https://api.example.com"
+          value={baseUrl}
+          onChange={(event) => setBaseUrl(event.target.value)}
+          required
+        />
+        <Button className="w-full" disabled={loading}>
+          <Plus size={16} />
+          {submitLabel}
+        </Button>
+      </form>
+    </section>
+  );
+}
+
+function EndpointWorkspace({
+  project,
+  selectedEndpoint,
+  hasValidationResults,
+  onConfigurePolicy,
+  onClearResults,
+  onRun,
+  loading,
+  validating,
+  validationProgress,
+  validationStage,
+}: {
+  project: Project | null;
+  selectedEndpoint: Endpoint | null;
+  hasValidationResults: boolean;
+  onConfigurePolicy: () => void;
+  onClearResults: () => void;
+  onRun: () => Promise<void>;
+  loading: boolean;
+  validating: boolean;
+  validationProgress: number;
+  validationStage: string;
+}) {
+  return (
+    <section className="rounded-lg border border-border bg-white p-4 shadow-soft">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="font-semibold">Request workspace</h2>
+          <p className="text-sm text-muted">
+            {selectedEndpoint ? selectedEndpoint.name || selectedEndpoint.url : project ? 'Select or add a request' : 'Create or select a project'}
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Button type="button" variant="secondary" onClick={onConfigurePolicy} disabled={!project}>
+            <Shield size={16} />
+            Policy
+          </Button>
+          <Button
+            type="button"
+            variant="secondary"
+            onClick={onClearResults}
+            disabled={!selectedEndpoint || !hasValidationResults || validating}
+          >
+            <RefreshCw size={16} />
+            Clear results
+          </Button>
+          <Button onClick={onRun} disabled={!selectedEndpoint || loading}>
+            <Play size={16} />
+            {validating ? 'Running...' : 'Run validation'}
+          </Button>
+        </div>
+      </div>
+
+      {validating && (
+        <ValidationProgressBar progress={validationProgress} stage={validationStage} />
+      )}
+
+      {selectedEndpoint ? (
+        <section className="mb-5 overflow-hidden rounded-md border border-border">
+          <div className="flex items-center gap-2 border-b border-border bg-surface px-3 py-2">
+            <span className="rounded border border-border bg-white px-2 py-1 text-xs font-semibold">
+              {selectedEndpoint.method}
+            </span>
+            <div className="min-w-0">
+              <h3 className="truncate text-sm font-semibold">{selectedEndpoint.name || 'Untitled request'}</h3>
+              <p className="truncate text-xs text-muted">{selectedEndpoint.url}</p>
+            </div>
+          </div>
+          <dl className="grid gap-0 text-sm sm:grid-cols-2">
+            <RequestDetail label="Project" value={project?.name ?? 'N/A'} />
+            <RequestDetail label="Auth" value={selectedEndpoint.authType ?? 'none'} />
+            <RequestDetail label="Content type" value={selectedEndpoint.contentType ?? 'N/A'} />
+            <RequestDetail label="Created" value={new Date(selectedEndpoint.createdAt).toLocaleString()} />
+          </dl>
+        </section>
+      ) : (
+        <div className="mb-5 rounded-md border border-dashed border-border bg-surface px-4 py-8 text-center text-sm text-muted">
+          Select a request from the project collection or use the project actions menu to add a request.
+        </div>
+      )}
+    </section>
+  );
+}
+
+function ValidationProgressBar({ progress, stage }: { progress: number; stage: string }) {
+  const boundedProgress = Math.min(100, Math.max(0, progress));
+  return (
+    <div className="mb-4 rounded-md border border-border bg-surface px-3 py-3">
+      <div className="mb-2 flex items-center justify-between gap-3 text-sm">
+        <span className="font-medium">{stage || 'Running validation'}</span>
+        <span className="text-xs text-muted">{boundedProgress}%</span>
+      </div>
+      <div className="h-2 overflow-hidden rounded-full bg-white">
+        <div
+          className="h-full rounded-full bg-accent transition-all duration-700 ease-out"
+          style={{ width: `${boundedProgress}%` }}
+        />
+      </div>
+    </div>
+  );
+}
+
+function RequestDetail({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="border-b border-border px-3 py-2 sm:border-r">
+      <dt className="text-xs text-muted">{label}</dt>
+      <dd className="mt-1 truncate font-medium">{value}</dd>
+    </div>
+  );
+}
+
+function AddRequestModal({
+  project,
+  onClose,
+  onCreated,
+  onError,
+}: {
+  project: Project | null;
+  onClose: () => void;
+  onCreated: (endpoint: Endpoint) => void;
+  onError: (caught: unknown) => void;
+}) {
+  const [name, setName] = useState('');
+  const [curlRaw, setCurlRaw] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [localMessage, setLocalMessage] = useState('');
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (!project) return;
+    setSaving(true);
+    setLocalMessage('');
+    try {
+      const endpoint = await createEndpoint({ projectId: project.id, name, curlRaw });
+      onCreated(endpoint);
+    } catch (caught) {
+      setLocalMessage(caught instanceof Error ? caught.message : 'Could not save request.');
+      onError(caught);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <ModalShell title="Add request" onClose={onClose}>
+      <p className="mb-4 text-sm text-muted">{project ? project.name : 'No project selected'}</p>
+      <form className="space-y-3" onSubmit={submit}>
+        <Input
+          placeholder="Request name"
+          value={name}
+          onChange={(event) => setName(event.target.value)}
+          disabled={!project || saving}
+        />
+        <Textarea
+          placeholder={`curl -X POST "https://api.example.com/accounts" -H "Authorization: Bearer ..." -H "Content-Type: application/json" --data-raw '{"tenantCode":"TENANT_A"}'`}
+          value={curlRaw}
+          onChange={(event) => setCurlRaw(event.target.value)}
+          disabled={!project || saving}
+          required
+        />
+        {localMessage && (
+          <p className="rounded-md border border-border bg-surface px-3 py-2 text-sm text-muted">{localMessage}</p>
+        )}
+        <div className="flex justify-end gap-2">
+          <Button type="button" variant="secondary" onClick={onClose} disabled={saving}>
+            Cancel
+          </Button>
+          <Button disabled={!project || saving}>
+            <Wand2 size={16} />
+            {saving ? 'Saving...' : 'Parse and save request'}
+          </Button>
+        </div>
+      </form>
+    </ModalShell>
+  );
+}
+
+function EditRequestModal({
+  endpoint,
+  onClose,
+  onUpdated,
+  onError,
+}: {
+  endpoint: Endpoint;
+  onClose: () => void;
+  onUpdated: (endpoint: Endpoint) => void;
+  onError: (caught: unknown) => void;
+}) {
+  const [name, setName] = useState(endpoint.name ?? '');
+  const [curlRaw, setCurlRaw] = useState(endpoint.curlRaw ?? '');
+  const [saving, setSaving] = useState(false);
+  const [localMessage, setLocalMessage] = useState('');
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    setSaving(true);
+    setLocalMessage('');
+    try {
+      const updated = await updateEndpoint(endpoint.id, {
+        name,
+        ...(curlRaw.trim() ? { curlRaw } : {}),
+      });
+      onUpdated(updated);
+    } catch (caught) {
+      setLocalMessage(caught instanceof Error ? caught.message : 'Could not update request.');
+      onError(caught);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <ModalShell title="Edit request" onClose={onClose}>
+      <p className="mb-4 truncate text-sm text-muted">{endpoint.url}</p>
+      <form className="space-y-3" onSubmit={submit}>
+        <Input
+          placeholder="Request name"
+          value={name}
+          onChange={(event) => setName(event.target.value)}
+          disabled={saving}
+        />
+        <Textarea
+          placeholder="Paste updated Postman or cURL request"
+          value={curlRaw}
+          onChange={(event) => setCurlRaw(event.target.value)}
+          disabled={saving}
+        />
+        {localMessage && (
+          <p className="rounded-md border border-border bg-surface px-3 py-2 text-sm text-muted">{localMessage}</p>
+        )}
+        <div className="flex justify-end gap-2">
+          <Button type="button" variant="secondary" onClick={onClose} disabled={saving}>
+            Cancel
+          </Button>
+          <Button disabled={saving}>
+            <Edit3 size={16} />
+            {saving ? 'Saving...' : 'Save request'}
+          </Button>
+        </div>
+      </form>
+    </ModalShell>
+  );
+}
+
+function DeleteRequestModal({
+  endpoint,
+  onCancel,
+  onConfirm,
+}: {
+  endpoint: Endpoint;
+  onCancel: () => void;
+  onConfirm: () => Promise<void>;
+}) {
+  const [deleting, setDeleting] = useState(false);
+
+  async function confirm() {
+    setDeleting(true);
+    try {
+      await onConfirm();
+    } finally {
+      setDeleting(false);
+    }
+  }
+
+  return (
+    <ModalShell title="Delete request" onClose={onCancel}>
+      <p className="text-sm text-muted">
+        This will permanently delete{' '}
+        <span className="font-semibold text-ink">{endpoint.name || endpoint.url}</span> and its validation runs and
+        findings.
+      </p>
+      <p className="mt-3 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-danger">
+        This action cannot be undone.
+      </p>
+      <div className="mt-5 flex justify-end gap-2">
+        <Button type="button" variant="secondary" onClick={onCancel} disabled={deleting}>
+          Cancel
+        </Button>
+        <Button type="button" variant="danger" onClick={confirm} disabled={deleting}>
+          <Trash2 size={16} />
+          {deleting ? 'Deleting...' : 'Delete request'}
+        </Button>
+      </div>
+    </ModalShell>
+  );
+}
+
+function PolicyEditorModal({
+  project,
+  endpoint,
+  onClose,
+  onSaved,
+  onError,
+}: {
+  project: Project;
+  endpoint: Endpoint | null;
+  onClose: () => void;
+  onSaved: () => void;
+  onError: (caught: unknown) => void;
+}) {
+  const [scope, setScope] = useState<'project' | 'endpoint'>(endpoint ? 'endpoint' : 'project');
+  const [policyId, setPolicyId] = useState<string | undefined>();
+  const [successStatuses, setSuccessStatuses] = useState('200,201,202,204');
+  const [authStatuses, setAuthStatuses] = useState('401');
+  const [authorizationStatuses, setAuthorizationStatuses] = useState('403,404');
+  const [validationStatuses, setValidationStatuses] = useState('400,422');
+  const [timeoutMs, setTimeoutMs] = useState(5000);
+  const [maxRequests, setMaxRequests] = useState(24);
+  const [responseTimeThresholdMs, setResponseTimeThresholdMs] = useState(3000);
+  const [performanceP95Ms, setPerformanceP95Ms] = useState(4000);
+  const [maxResponseKb, setMaxResponseKb] = useState(512);
+  const [maxVarianceMs, setMaxVarianceMs] = useState(1500);
+  const [rateLimitBurstSize, setRateLimitBurstSize] = useState(3);
+  const [allowedDomains, setAllowedDomains] = useState('');
+  const [destructiveAllowed, setDestructiveAllowed] = useState(false);
+  const [authSetupEnabled, setAuthSetupEnabled] = useState(false);
+  const [authSetupCurl, setAuthSetupCurl] = useState('');
+  const [authTokenPath, setAuthTokenPath] = useState('auth');
+  const [authTargetHeader, setAuthTargetHeader] = useState('Authorization');
+  const [authPrefix, setAuthPrefix] = useState('Bearer ');
+  const [headerRecoveryHints, setHeaderRecoveryHints] = useState(
+    JSON.stringify(
+      [
+        {
+          messagePattern: 'operating\\s*system.*invalid|invalid.*operating\\s*system',
+          headerName: 'operatingsystem',
+          headerValue: 'web',
+        },
+      ],
+      null,
+      2,
+    ),
+  );
+  const [alternateTestData, setAlternateTestData] = useState(JSON.stringify({}, null, 2));
+  const [businessRequirements, setBusinessRequirements] = useState('');
+  const [businessRules, setBusinessRules] = useState(JSON.stringify([], null, 2));
+  const [businessWarnings, setBusinessWarnings] = useState<string[]>([]);
+  const [businessAiStatus, setBusinessAiStatus] = useState<string>('');
+  const [translatingBusinessRules, setTranslatingBusinessRules] = useState(false);
+  const [requiredRequestHeaders, setRequiredRequestHeaders] = useState('');
+  const [requiredQueryParams, setRequiredQueryParams] = useState('');
+  const [requiredBodyFields, setRequiredBodyFields] = useState('');
+  const [requestBodyContract, setRequestBodyContract] = useState(JSON.stringify({ required: [], properties: {} }, null, 2));
+  const [nullableFields, setNullableFields] = useState(
+    'profileUrl,imageUrl,avatarUrl,phoneNumber,registeredPhoneNumber,middleName,description,notes,customZoneId,startDate,endDate,dataStart,dataEnd',
+  );
+  const [nonNullableFields, setNonNullableFields] = useState('');
+  const [responseContract, setResponseContract] = useState(JSON.stringify({ required: [], properties: {} }, null, 2));
+  const [conditionalRules, setConditionalRules] = useState(
+    JSON.stringify(
+      [
+        {
+          field: '*.dataStart',
+          allowedWhenAny: [
+            { field: '*.activated', equals: false },
+            { field: '*.status', in: ['Pending', 'Inactive', 'Not Installed', 'Not Activated'] },
+          ],
+        },
+        {
+          field: '*.dataEnd',
+          allowedWhenAny: [
+            { field: '*.activated', equals: false },
+            { field: '*.status', in: ['Pending', 'Inactive', 'Not Installed', 'Not Activated'] },
+          ],
+        },
+      ],
+      null,
+      2,
+    ),
+  );
+  const [readiness, setReadiness] = useState<Awaited<ReturnType<typeof getRequestReadiness>> | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [localMessage, setLocalMessage] = useState('');
+
+  useEffect(() => {
+    async function loadPolicy() {
+      try {
+        const policies = await listValidationPolicies(project.id);
+        const target = policies.find((policy) =>
+          scope === 'endpoint' && endpoint ? policy.endpointId === endpoint.id : policy.scope === 'project' && !policy.endpointId,
+        );
+        if (!target) return;
+        setPolicyId(target.id);
+        const rules = target.rules as Record<string, any>;
+        setSuccessStatuses((rules.expectedSuccessStatuses ?? [200, 201, 202, 204]).join(','));
+        setAuthStatuses((rules.expectedAuthFailureStatuses ?? [401]).join(','));
+        setAuthorizationStatuses((rules.expectedAuthorizationFailureStatuses ?? [403, 404]).join(','));
+        setValidationStatuses((rules.expectedValidationFailureStatuses ?? [400, 422]).join(','));
+        setTimeoutMs(Number(rules.requestTimeoutMs ?? 5000));
+        setMaxRequests(Number(rules.maxRequestsPerRun ?? 24));
+        setResponseTimeThresholdMs(Number(rules.responseTimeThresholdMs ?? 3000));
+        const budget = (rules.performanceBudget ?? {}) as Record<string, any>;
+        setPerformanceP95Ms(Number(budget.p95Ms ?? 4000));
+        setMaxResponseKb(Number(budget.maxResponseKb ?? 512));
+        setMaxVarianceMs(Number(budget.maxVarianceMs ?? 1500));
+        setRateLimitBurstSize(Number(rules.rateLimitBurstSize ?? 3));
+        setAllowedDomains((rules.allowedDomains ?? []).join(','));
+        setDestructiveAllowed(Boolean(rules.destructiveMethodsAllowed));
+        const authSetup = (rules.authSetup ?? {}) as Record<string, any>;
+        setAuthSetupEnabled(Boolean(authSetup.enabled));
+        setAuthSetupCurl(String(authSetup.curlRaw ?? ''));
+        setAuthTokenPath(String(authSetup.tokenJsonPath ?? 'auth'));
+        setAuthTargetHeader(String(authSetup.targetHeader ?? 'Authorization'));
+        setAuthPrefix(String(authSetup.prefix ?? 'Bearer '));
+        setHeaderRecoveryHints(JSON.stringify(rules.headerRecoveryHints ?? [], null, 2));
+        const testData = (rules.realisticTestData ?? {}) as Record<string, any>;
+        setAlternateTestData(JSON.stringify(testData.alternateValues ?? {}, null, 2));
+        setBusinessRules(JSON.stringify(rules.businessRules ?? [], null, 2));
+        const requestSchema = (rules.requestSchema ?? {}) as Record<string, any>;
+        const requestRequiredFields = Array.isArray(requestSchema.requiredFields) ? requestSchema.requiredFields : [];
+        setRequiredRequestHeaders(
+          requestRequiredFields
+            .filter((field: Record<string, any>) => field.location === 'header')
+            .map((field: Record<string, any>) => field.name)
+            .join(','),
+        );
+        setRequiredQueryParams(
+          requestRequiredFields
+            .filter((field: Record<string, any>) => field.location === 'query')
+            .map((field: Record<string, any>) => field.name)
+            .join(','),
+        );
+        setRequiredBodyFields(
+          requestRequiredFields
+            .filter((field: Record<string, any>) => field.location === 'body')
+            .map((field: Record<string, any>) => field.name)
+            .join(','),
+        );
+        setRequestBodyContract(JSON.stringify(requestSchema.bodyContract ?? { required: [], properties: {} }, null, 2));
+        const schema = (rules.responseSchema ?? {}) as Record<string, any>;
+        setNullableFields((schema.nullableFields ?? []).join(','));
+        setNonNullableFields((schema.nonNullableFields ?? []).join(','));
+        setResponseContract(JSON.stringify(schema.contract ?? { required: [], properties: {} }, null, 2));
+        setConditionalRules(JSON.stringify(schema.conditionalNullableFields ?? [], null, 2));
+      } catch (caught) {
+        onError(caught);
+      }
+    }
+    void loadPolicy();
+  }, [project.id, endpoint, scope, onError]);
+
+  async function previewReadiness() {
+    if (!endpoint) return;
+    try {
+      setReadiness(await getRequestReadiness(endpoint.id));
+    } catch (caught) {
+      onError(caught);
+    }
+  }
+
+  async function translateRequirements() {
+    if (!endpoint || !businessRequirements.trim()) return;
+    setTranslatingBusinessRules(true);
+    setBusinessWarnings([]);
+    setBusinessAiStatus('');
+    try {
+      const status = await getBusinessRuleAiStatus();
+      setBusinessAiStatus(
+        status.configured
+          ? `AI connected using ${status.model}${status.lastError ? `; last issue: ${status.lastError}` : ''}.`
+          : 'AI is not configured on the running backend.',
+      );
+      const translated = await translateBusinessRequirements(endpoint.id, businessRequirements);
+      setBusinessRules(JSON.stringify(translated.rules, null, 2));
+      setBusinessWarnings(translated.warnings ?? []);
+      if (translated.source || translated.ai) {
+        const sourceLabel =
+          translated.source === 'ai'
+            ? 'AI translation completed'
+            : translated.source === 'hybrid'
+              ? 'AI translation completed with deterministic rule compiler'
+              : translated.source === 'rule_engine'
+                ? 'Rule compiler generated executable validations'
+                : 'Business requirement translation unavailable';
+        setBusinessAiStatus(
+          `${sourceLabel}${translated.ai?.model ? ` using ${translated.ai.model}` : ''}${
+            translated.ai?.lastError ? `; last issue: ${translated.ai.lastError}` : ''
+          }.`,
+        );
+      }
+    } catch (caught) {
+      const message = caught instanceof Error ? caught.message : 'Could not translate business requirements.';
+      setLocalMessage(message);
+      setBusinessWarnings([message]);
+      setBusinessAiStatus('Business requirement translation did not complete.');
+      onError(caught);
+    } finally {
+      setTranslatingBusinessRules(false);
+    }
+  }
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    setSaving(true);
+    setLocalMessage('');
+    try {
+      const conditionalNullableFields = JSON.parse(conditionalRules || '[]') as unknown[];
+      const parsedHeaderRecoveryHints = JSON.parse(headerRecoveryHints || '[]') as unknown[];
+      const parsedAlternateTestData = JSON.parse(alternateTestData || '{}') as Record<string, unknown[]>;
+      const parsedRequestBodyContract = JSON.parse(requestBodyContract || '{}') as Record<string, unknown>;
+      const parsedResponseContract = JSON.parse(responseContract || '{}') as Record<string, unknown>;
+      const parsedBusinessRules = JSON.parse(businessRules || '[]') as unknown[];
+      const requiredFields = [
+        ...splitList(requiredRequestHeaders).map((name) => ({ name, location: 'header' })),
+        ...splitList(requiredQueryParams).map((name) => ({ name, location: 'query' })),
+        ...splitList(requiredBodyFields).map((name) => ({ name, location: 'body' })),
+      ];
+      const rules = {
+        expectedSuccessStatuses: parseStatusList(successStatuses),
+        expectedAuthFailureStatuses: parseStatusList(authStatuses),
+        expectedAuthorizationFailureStatuses: parseStatusList(authorizationStatuses),
+        expectedValidationFailureStatuses: parseStatusList(validationStatuses),
+        requestTimeoutMs: timeoutMs,
+        responseTimeThresholdMs,
+        performanceBudget: {
+          baselineMs: responseTimeThresholdMs,
+          p95Ms: performanceP95Ms,
+          maxResponseKb,
+          maxVarianceMs,
+          regressionMultiplier: 2,
+        },
+        maxRequestsPerRun: maxRequests,
+        rateLimitBurstSize,
+        allowedDomains: splitList(allowedDomains),
+        destructiveMethodsAllowed: destructiveAllowed,
+        authSetup: {
+          enabled: authSetupEnabled,
+          curlRaw: authSetupEnabled ? authSetupCurl : undefined,
+          tokenJsonPath: authTokenPath,
+          targetHeader: authTargetHeader,
+          prefix: authPrefix,
+        },
+        realisticTestData: {
+          alternateValues: parsedAlternateTestData,
+        },
+        headerRecoveryHints: parsedHeaderRecoveryHints,
+        businessRules: parsedBusinessRules,
+        requestSchema: {
+          enabled: true,
+          mode: 'contractAware',
+          requiredFields,
+          bodyContract: parsedRequestBodyContract,
+        },
+        responseSchema: {
+          enabled: true,
+          mode: 'contractAware',
+          flagNullOnlyWhen: 'fieldIsRequiredAndNonNullable',
+          contract: parsedResponseContract,
+          nullableFields: splitList(nullableFields),
+          nonNullableFields: splitList(nonNullableFields),
+          conditionalNullableFields,
+          severity: {
+            nullableAllowed: 'suppress',
+            requiredFieldNull: 'major',
+            unknownFieldNull: 'suppress',
+          },
+        },
+      };
+      await upsertValidationPolicy({
+        id: policyId,
+        projectId: project.id,
+        endpointId: scope === 'endpoint' ? endpoint?.id : undefined,
+        name: scope === 'endpoint' && endpoint ? `${endpoint.name || endpoint.url} policy` : `${project.name} policy`,
+        scope,
+        rules,
+        isActive: true,
+      });
+      onSaved();
+    } catch (caught) {
+      setLocalMessage(caught instanceof Error ? caught.message : 'Could not save policy.');
+      onError(caught);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <ModalShell title="Validation policy" onClose={onClose}>
+      <form className="space-y-4" onSubmit={submit}>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <label className="text-sm">
+            <span className="mb-1 block text-xs text-muted">Scope</span>
+            <Select value={scope} onChange={(event) => setScope(event.target.value as 'project' | 'endpoint')}>
+              <option value="project">Project default</option>
+              <option value="endpoint" disabled={!endpoint}>
+                Current request
+              </option>
+            </Select>
+          </label>
+          <label className="text-sm">
+            <span className="mb-1 block text-xs text-muted">Timeout ms</span>
+            <Input type="number" value={timeoutMs} onChange={(event) => setTimeoutMs(Number(event.target.value))} />
+          </label>
+          <Input value={successStatuses} onChange={(event) => setSuccessStatuses(event.target.value)} placeholder="Success statuses" />
+          <Input value={authStatuses} onChange={(event) => setAuthStatuses(event.target.value)} placeholder="Auth failure statuses" />
+          <Input value={authorizationStatuses} onChange={(event) => setAuthorizationStatuses(event.target.value)} placeholder="Forbidden statuses" />
+          <Input value={validationStatuses} onChange={(event) => setValidationStatuses(event.target.value)} placeholder="Validation statuses" />
+          <label className="text-sm">
+            <span className="mb-1 block text-xs text-muted">Max requests per run</span>
+            <Input type="number" value={maxRequests} onChange={(event) => setMaxRequests(Number(event.target.value))} />
+          </label>
+          <label className="text-sm">
+            <span className="mb-1 block text-xs text-muted">Latency threshold ms</span>
+            <Input
+              type="number"
+              value={responseTimeThresholdMs}
+              onChange={(event) => setResponseTimeThresholdMs(Number(event.target.value))}
+            />
+          </label>
+          <label className="text-sm">
+            <span className="mb-1 block text-xs text-muted">Repeated latency budget ms</span>
+            <Input
+              type="number"
+              value={performanceP95Ms}
+              onChange={(event) => setPerformanceP95Ms(Number(event.target.value))}
+            />
+          </label>
+          <label className="text-sm">
+            <span className="mb-1 block text-xs text-muted">Max response KB</span>
+            <Input type="number" value={maxResponseKb} onChange={(event) => setMaxResponseKb(Number(event.target.value))} />
+          </label>
+          <label className="text-sm">
+            <span className="mb-1 block text-xs text-muted">Max latency variance ms</span>
+            <Input type="number" value={maxVarianceMs} onChange={(event) => setMaxVarianceMs(Number(event.target.value))} />
+          </label>
+          <label className="text-sm">
+            <span className="mb-1 block text-xs text-muted">Rate-limit probe count</span>
+            <Input
+              type="number"
+              value={rateLimitBurstSize}
+              onChange={(event) => setRateLimitBurstSize(Number(event.target.value))}
+            />
+          </label>
+          <label className="flex items-center gap-2 rounded-md border border-border px-3 py-2 text-sm">
+            <input type="checkbox" checked={destructiveAllowed} onChange={(event) => setDestructiveAllowed(event.target.checked)} />
+            Allow destructive methods
+          </label>
+        </div>
+        <label className="block text-sm">
+          <span className="mb-1 block text-xs text-muted">Allowed domains</span>
+          <Textarea
+            value={allowedDomains}
+            onChange={(event) => setAllowedDomains(event.target.value)}
+            placeholder="api.example.com, staging.example.com"
+          />
+        </label>
+
+        <section className="rounded-md border border-border bg-surface p-3">
+          <div className="mb-3 flex items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-semibold">Auth/session setup</h3>
+              <p className="text-xs text-muted">Optional setup request used only for protected endpoints that need fresh tokens.</p>
+            </div>
+            <label className="flex items-center gap-2 text-sm">
+              <input type="checkbox" checked={authSetupEnabled} onChange={(event) => setAuthSetupEnabled(event.target.checked)} />
+              Enabled
+            </label>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Input
+              value={authTokenPath}
+              onChange={(event) => setAuthTokenPath(event.target.value)}
+              placeholder="Token JSON path, e.g. data.accessToken"
+              disabled={!authSetupEnabled}
+            />
+            <Input
+              value={authTargetHeader}
+              onChange={(event) => setAuthTargetHeader(event.target.value)}
+              placeholder="Target header"
+              disabled={!authSetupEnabled}
+            />
+            <Input
+              value={authPrefix}
+              onChange={(event) => setAuthPrefix(event.target.value)}
+              placeholder="Header prefix"
+              disabled={!authSetupEnabled}
+            />
+          </div>
+          <Textarea
+            className="mt-3"
+            value={authSetupCurl}
+            onChange={(event) => setAuthSetupCurl(event.target.value)}
+            placeholder="Paste login/session setup cURL if this endpoint needs fresh auth"
+            disabled={!authSetupEnabled}
+          />
+        </section>
+
+        <section className="rounded-md border border-border bg-surface p-3">
+          <h3 className="text-sm font-semibold">Test data and recovery</h3>
+          <p className="mb-3 text-xs text-muted">Use policy data instead of hardcoded endpoint assumptions.</p>
+          <label className="mb-3 block text-sm">
+            <span className="mb-1 block text-xs text-muted">Realistic alternate values JSON</span>
+            <Textarea value={alternateTestData} onChange={(event) => setAlternateTestData(event.target.value)} />
+          </label>
+          <label className="block text-sm">
+            <span className="mb-1 block text-xs text-muted">Header recovery hints JSON</span>
+            <Textarea value={headerRecoveryHints} onChange={(event) => setHeaderRecoveryHints(event.target.value)} />
+          </label>
+        </section>
+
+        <section className="rounded-md border border-border bg-surface p-3">
+          <div className="mb-3">
+            <h3 className="text-sm font-semibold">Business requirement validation</h3>
+            <p className="text-xs text-muted">
+              Optional request-level rules. AI translates plain English into structured rules, but only saved enabled rules are executed.
+            </p>
+          </div>
+          <label className="mb-3 block text-sm">
+            <span className="mb-1 block text-xs text-muted">Plain-English requirements</span>
+            <Textarea
+              value={businessRequirements}
+              onChange={(event) => setBusinessRequirements(event.target.value)}
+              placeholder="Example: A user must not register with an email that already exists. The firstName field is required."
+              disabled={!endpoint || translatingBusinessRules}
+            />
+          </label>
+          <div className="mb-3 flex justify-end">
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={translateRequirements}
+              disabled={!endpoint || !businessRequirements.trim() || translatingBusinessRules}
+            >
+              <Wand2 size={16} />
+              {translatingBusinessRules ? 'Translating...' : 'Translate with AI'}
+            </Button>
+          </div>
+          {businessWarnings.length > 0 && (
+            <div className="mb-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+              <p className="font-medium">Review warnings</p>
+              <ul className="mt-1 list-disc space-y-1 pl-5">
+                {businessWarnings.map((warning, index) => (
+                  <li key={`${warning}-${index}`}>{warning}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {businessAiStatus && (
+            <p className="mb-3 rounded-md border border-border bg-white px-3 py-2 text-sm text-muted">
+              {businessAiStatus}
+            </p>
+          )}
+          <label className="block text-sm">
+            <span className="mb-1 block text-xs text-muted">Approved business rules JSON</span>
+            <Textarea value={businessRules} onChange={(event) => setBusinessRules(event.target.value)} />
+          </label>
+        </section>
+
+        <section className="rounded-md border border-border bg-surface p-3">
+          <div className="mb-3">
+            <h3 className="text-sm font-semibold">Request contract</h3>
+            <p className="text-xs text-muted">
+              Required input checks use these contract fields first. Observed request fields are used only when no required request contract is configured.
+            </p>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-3">
+            <label className="block text-sm">
+              <span className="mb-1 block text-xs text-muted">Required headers</span>
+              <Textarea
+                value={requiredRequestHeaders}
+                onChange={(event) => setRequiredRequestHeaders(event.target.value)}
+                placeholder="companyCode, operatingsystem"
+              />
+            </label>
+            <label className="block text-sm">
+              <span className="mb-1 block text-xs text-muted">Required query params</span>
+              <Textarea
+                value={requiredQueryParams}
+                onChange={(event) => setRequiredQueryParams(event.target.value)}
+                placeholder="page, size"
+              />
+            </label>
+            <label className="block text-sm">
+              <span className="mb-1 block text-xs text-muted">Required body fields</span>
+              <Textarea
+                value={requiredBodyFields}
+                onChange={(event) => setRequiredBodyFields(event.target.value)}
+                placeholder="email, firstName, address.city"
+              />
+            </label>
+          </div>
+          <label className="mt-3 block text-sm">
+            <span className="mb-1 block text-xs text-muted">Request body contract JSON</span>
+            <Textarea value={requestBodyContract} onChange={(event) => setRequestBodyContract(event.target.value)} />
+          </label>
+        </section>
+
+        <label className="block text-sm">
+          <span className="mb-1 block text-xs text-muted">Nullable fields</span>
+          <Textarea value={nullableFields} onChange={(event) => setNullableFields(event.target.value)} />
+        </label>
+        <label className="block text-sm">
+          <span className="mb-1 block text-xs text-muted">Required non-null fields</span>
+          <Textarea value={nonNullableFields} onChange={(event) => setNonNullableFields(event.target.value)} />
+        </label>
+        <label className="block text-sm">
+          <span className="mb-1 block text-xs text-muted">Response contract JSON</span>
+          <Textarea value={responseContract} onChange={(event) => setResponseContract(event.target.value)} />
+        </label>
+        <label className="block text-sm">
+          <span className="mb-1 block text-xs text-muted">Conditional nullable rules JSON</span>
+          <Textarea value={conditionalRules} onChange={(event) => setConditionalRules(event.target.value)} />
+        </label>
+        {readiness && (
+          <div className="rounded-md border border-border bg-surface p-3 text-sm">
+            <p className="font-medium">{readiness.method} {readiness.url}</p>
+            <p className="text-muted">{readiness.endpointProfile ?? readiness.endpointType}</p>
+            <ul className="mt-2 space-y-1">
+              {readiness.checks.map((check) => (
+                <li key={check.name}>{check.name}: {check.status} - {check.message}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+        {localMessage && <p className="rounded-md border border-border bg-surface px-3 py-2 text-sm">{localMessage}</p>}
+        <div className="flex justify-between gap-2">
+          <Button type="button" variant="secondary" onClick={previewReadiness} disabled={!endpoint}>
+            Preview readiness
+          </Button>
+          <div className="flex gap-2">
+            <Button type="button" variant="secondary" onClick={onClose} disabled={saving}>
+              Cancel
+            </Button>
+            <Button disabled={saving}>{saving ? 'Saving...' : 'Save policy'}</Button>
+          </div>
+        </div>
+      </form>
+    </ModalShell>
+  );
+}
+
+function parseStatusList(value: string): number[] {
+  return splitList(value)
+    .map(Number)
+    .filter((status) => Number.isInteger(status) && status >= 100 && status <= 599);
+}
+
+function splitList(value: string): string[] {
+  return value
+    .split(/[,\n]/)
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+}
+
+function DeleteProjectModal({
+  project,
+  onCancel,
+  onConfirm,
+}: {
+  project: Project;
+  onCancel: () => void;
+  onConfirm: () => Promise<void>;
+}) {
+  const [deleting, setDeleting] = useState(false);
+
+  async function confirm() {
+    setDeleting(true);
+    try {
+      await onConfirm();
+    } finally {
+      setDeleting(false);
+    }
+  }
+
+  return (
+    <ModalShell title="Delete project" onClose={onCancel}>
+      <p className="text-sm text-muted">
+        This will permanently delete <span className="font-semibold text-ink">{project.name}</span> and all endpoints,
+        validation runs, findings, and reports under it.
+      </p>
+      <p className="mt-3 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-danger">
+        This action cannot be undone.
+      </p>
+      <div className="mt-5 flex justify-end gap-2">
+        <Button type="button" variant="secondary" onClick={onCancel} disabled={deleting}>
+          Cancel
+        </Button>
+        <Button type="button" variant="danger" onClick={confirm} disabled={deleting}>
+          <Trash2 size={16} />
+          {deleting ? 'Deleting...' : 'Delete project'}
+        </Button>
+      </div>
+    </ModalShell>
+  );
+}
+
+function ModalShell({ title, children, onClose }: { title: string; children: React.ReactNode; onClose: () => void }) {
+  return (
+    <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-slate-950/40 px-4 py-6 sm:items-center">
+      <section className="flex max-h-[calc(100vh-3rem)] w-full max-w-2xl flex-col rounded-lg border border-border bg-white shadow-soft">
+        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border px-5 py-4">
+          <h2 className="font-semibold">{title}</h2>
+          <Button type="button" variant="ghost" onClick={onClose}>
+            Dismiss
+          </Button>
+        </div>
+        <div className="min-h-0 overflow-y-auto p-5">{children}</div>
+      </section>
+    </div>
+  );
+}
+
+function ReportsPanel({
+  project,
+  testRun,
+  reports,
+  onCreated,
+  onError,
+}: {
+  project: Project | null;
+  testRun: TestRun | null;
+  reports: Report[];
+  onCreated: (report: Report) => void;
+  onError: (caught: unknown) => void;
+}) {
+  const [format, setFormat] = useState<'markdown' | 'html' | 'json'>('markdown');
+  const [activeReport, setActiveReport] = useState<Report | null>(null);
+  const [loading, setLoading] = useState(false);
+
+  async function generate() {
+    if (!project || !testRun) return;
+    setLoading(true);
+    try {
+      const report = await createReport({ projectId: project.id, testRunId: testRun?.id, format });
+      setActiveReport(report);
+      onCreated(report);
+    } catch (caught) {
+      onError(caught);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  function downloadReport(report: Report) {
+    const extension = report.format === 'json' ? 'json' : report.format === 'html' ? 'html' : 'md';
+    const mime = report.format === 'json' ? 'application/json' : report.format === 'html' ? 'text/html' : 'text/markdown';
+    const blob = new Blob([report.content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = `apigenie-report-${new Date(report.generatedAt).toISOString().slice(0, 10)}.${extension}`;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    URL.revokeObjectURL(url);
+  }
+
+  return (
+    <section className="rounded-lg border border-border bg-white p-4 shadow-soft">
+      <h2 className="mb-3 font-semibold">Reports</h2>
+      {!testRun && <p className="mb-3 text-sm text-muted">Run validation before generating a report.</p>}
+      <div className="mb-3 flex gap-2">
+        <Select value={format} onChange={(event) => setFormat(event.target.value as 'markdown' | 'html' | 'json')}>
+          <option value="markdown">Markdown</option>
+          <option value="html">HTML</option>
+          <option value="json">JSON</option>
+        </Select>
+        <Button onClick={generate} disabled={!project || !testRun || loading}>
+          <FileText size={16} />
+          Generate
+        </Button>
+      </div>
+      <div className="mb-3 max-h-36 space-y-2 overflow-auto">
+        {reports.map((report) => (
+          <div
+            key={report.id}
+            className="flex items-center justify-between gap-2 rounded-md border border-border px-3 py-2 text-sm hover:bg-surface"
+          >
+            <button className="min-w-0 flex-1 text-left" onClick={() => setActiveReport(report)}>
+              <span className="font-medium">{report.format}</span>
+              <span className="ml-2 text-xs text-muted">{new Date(report.generatedAt).toLocaleString()}</span>
+            </button>
+            <Button variant="ghost" onClick={() => downloadReport(report)} title="Download report">
+              <Download size={15} />
+            </Button>
+          </div>
+        ))}
+        {reports.length === 0 && <p className="text-sm text-muted">No reports yet.</p>}
+      </div>
+      <pre className="max-h-96 overflow-auto rounded-md bg-slate-950 p-3 text-xs text-slate-100">
+        {activeReport?.content ?? 'Generate or select a report.'}
+      </pre>
+    </section>
+  );
+}
+
+function ResultsPanel({ testRun }: { testRun: TestRun | null }) {
+  const blockedTests = testRun?.results.filter((result) => result.status === 'blocked').length ?? 0;
+  return (
+    <section className="rounded-lg border border-border bg-white p-4 shadow-soft">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="font-semibold">Validation results</h2>
+          <p className="text-sm text-muted">{testRun ? `${testRun.totalTests} tests executed` : 'Run validation to see results'}</p>
+        </div>
+        {testRun && <StatusBadge value={testRun.status} />}
+      </div>
+
+      {testRun && (
+        <div className="mb-5 grid gap-3 sm:grid-cols-5">
+          <Metric label="Total" value={testRun.totalTests} />
+          <Metric label="Passed" value={testRun.passedTests} />
+          <Metric label="Failed" value={testRun.failedTests} />
+          <Metric label="Skipped" value={blockedTests} />
+          <Metric label="Duration" value={`${testRun.durationMs ?? 0}ms`} />
+        </div>
+      )}
+
+      <div className="grid gap-5 xl:grid-cols-2">
+        <FindingsList findings={testRun?.findings ?? []} />
+        <ResultsTable results={testRun?.results ?? []} />
+      </div>
+      {testRun && <CoverageSummaryPanel coverage={coverageFromRun(testRun)} />}
+    </section>
+  );
+}
+
+function coverageFromRun(testRun: TestRun): CoverageSummary | null {
+  const aiSuggestions = testRun.aiSuggestions;
+  if (!aiSuggestions || typeof aiSuggestions !== 'object' || Array.isArray(aiSuggestions)) return null;
+  const coverage = (aiSuggestions as { coverage?: unknown }).coverage;
+  if (!coverage || typeof coverage !== 'object' || Array.isArray(coverage)) return null;
+  return coverage as CoverageSummary;
+}
+
+function CoverageSummaryPanel({ coverage }: { coverage: CoverageSummary | null }) {
+  if (!coverage?.items?.length) return null;
+  return (
+    <section className="mt-5 rounded-md border border-border bg-surface p-3">
+      <div className="mb-3 flex items-center justify-between gap-3">
+        <h3 className="text-sm font-semibold">Coverage summary</h3>
+        <span className="text-xs text-muted">
+          {coverage.selectedTests ?? 0}/{coverage.generatedTests ?? 0} generated checks selected
+        </span>
+      </div>
+      <div className="grid gap-2 md:grid-cols-2">
+        {coverage.items.map((item) => (
+          <div key={item.area} className="rounded-md border border-border bg-white px-3 py-2 text-sm">
+            <div className="mb-1 flex items-center justify-between gap-2">
+              <span className="font-medium">{item.area}</span>
+              <StatusBadge value={item.status} />
+            </div>
+            <p className="text-xs text-muted">{item.reason}</p>
+          </div>
+        ))}
+      </div>
+      {coverage.omittedTestTypes && coverage.omittedTestTypes.length > 0 && (
+        <p className="mt-2 text-xs text-muted">Omitted by request limit: {coverage.omittedTestTypes.join(', ')}</p>
+      )}
+    </section>
+  );
+}
+
+function Metric({ label, value }: { label: string; value: string | number }) {
+  return (
+    <div className="rounded-md border border-border bg-surface p-3">
+      <p className="text-xs uppercase text-muted">{label}</p>
+      <p className="mt-1 text-xl font-semibold">{value}</p>
+    </div>
+  );
+}
+
+function FindingsList({ findings }: { findings: Finding[] }) {
+  const [openId, setOpenId] = useState<string | null>(null);
+  const groupedFindings = groupFindings(findings);
+
+  return (
+    <div>
+      <h3 className="mb-3 text-sm font-semibold">Findings</h3>
+      <div className="max-h-[480px] space-y-3 overflow-auto">
+        {groupedFindings.map((finding) => {
+          const details = finding.details ?? {};
+          const isOpen = openId === finding.id;
+          return (
+            <article key={finding.id} className="rounded-md border border-border bg-white">
+              <button
+                className="flex w-full items-start justify-between gap-3 px-3 py-3 text-left hover:bg-surface"
+                onClick={() => setOpenId(isOpen ? null : finding.id)}
+              >
+                <span className="min-w-0">
+                  <span className="block font-medium">{details.title ?? finding.issue}</span>
+                  <span className="mt-1 line-clamp-2 block text-sm text-muted">
+                    {details.summary ?? finding.evidence}
+                  </span>
+                  <span className="mt-2 block text-xs text-muted">{details.category ?? finding.scenario}</span>
+                </span>
+                <span className="flex shrink-0 items-center gap-2">
+                  <StatusBadge value={details.severity ?? finding.severity} />
+                  <ChevronDown
+                    size={16}
+                    className={`transition ${isOpen ? 'rotate-180' : ''}`}
+                    aria-hidden="true"
+                  />
+                </span>
+              </button>
+
+              {isOpen && <FindingDetailsPanel finding={finding} />}
+            </article>
+          );
+        })}
+        {groupedFindings.length === 0 && <p className="text-sm text-muted">No findings yet.</p>}
+      </div>
+    </div>
+  );
+}
+
+function groupFindings(findings: Finding[]): Finding[] {
+  const groups = new Map<string, Finding & { relatedScenarios?: string[] }>();
+  for (const finding of findings) {
+    const key = `${finding.issue}|${finding.severity}`;
+    const scenario = finding.details?.evidence?.testScenario ?? finding.scenario;
+    const existing = groups.get(key);
+    if (!existing) {
+      groups.set(key, { ...finding, relatedScenarios: scenario ? [scenario] : [] });
+      continue;
+    }
+    if (scenario && !existing.relatedScenarios?.includes(scenario)) {
+      existing.relatedScenarios = [...(existing.relatedScenarios ?? []), scenario];
+    }
+  }
+  return Array.from(groups.values());
+}
+
+function FindingDetailsPanel({ finding }: { finding: Finding }) {
+  const grouped = finding as Finding & { relatedScenarios?: string[] };
+  const details = finding.details ?? {};
+  const evidence = details.evidence;
+
+  return (
+    <div className="space-y-4 border-t border-border px-3 py-3 text-sm">
+      <DetailBlock title="Evidence">
+        <dl className="grid gap-2 sm:grid-cols-2">
+          <DetailItem label="Actual status" value={evidence?.actualStatus ?? 'N/A'} />
+          <DetailItem label="Expected status" value={evidence?.expectedStatus?.join(', ') || 'N/A'} />
+          <DetailItem label="Scenario" value={evidence?.testScenario ?? finding.scenario ?? 'N/A'} />
+          <DetailItem label="Response time" value={evidence?.responseTime ? `${evidence.responseTime}ms` : 'N/A'} />
+        </dl>
+      </DetailBlock>
+
+      {grouped.relatedScenarios && grouped.relatedScenarios.length > 1 && (
+        <DetailBlock title="Affected scenarios">
+          <ul className="list-disc space-y-1 pl-5">
+            {grouped.relatedScenarios.map((scenario) => (
+              <li key={scenario}>{scenario}</li>
+            ))}
+          </ul>
+        </DetailBlock>
+      )}
+
+      {details.reproductionRequest && (
+        <DetailBlock title="Reproduction request">
+          <dl className="grid gap-2 sm:grid-cols-2">
+            <DetailItem label="Method" value={details.reproductionRequest.method ?? 'N/A'} />
+            <DetailItem label="URL" value={details.reproductionRequest.url ?? 'N/A'} />
+          </dl>
+          {details.reproductionRequest.headers && Object.keys(details.reproductionRequest.headers).length > 0 && (
+            <div className="mt-2">
+              <p className="mb-1 text-xs text-muted">Headers</p>
+              <pre className="overflow-x-auto rounded-md bg-slate-950 p-3 text-xs text-slate-50">
+                {JSON.stringify(details.reproductionRequest.headers, null, 2)}
+              </pre>
+            </div>
+          )}
+          {details.reproductionRequest.body !== undefined &&
+            details.reproductionRequest.body !== null &&
+            details.reproductionRequest.body !== '' && (
+              <div className="mt-2">
+                <p className="mb-1 text-xs text-muted">Body</p>
+                <pre className="overflow-x-auto rounded-md bg-slate-950 p-3 text-xs text-slate-50">
+                  {typeof details.reproductionRequest.body === 'string'
+                    ? details.reproductionRequest.body
+                    : JSON.stringify(details.reproductionRequest.body, null, 2)}
+                </pre>
+              </div>
+            )}
+          {details.reproductionRequest.curl && (
+            <div className="mt-2">
+              <p className="mb-1 text-xs text-muted">Sanitized cURL</p>
+              <pre className="overflow-x-auto rounded-md bg-slate-950 p-3 text-xs text-slate-50">
+                {details.reproductionRequest.curl}
+              </pre>
+            </div>
+          )}
+        </DetailBlock>
+      )}
+
+      <DetailBlock title="Impact">
+        <p>{details.impact ?? finding.impact ?? 'No impact provided.'}</p>
+      </DetailBlock>
+
+      {(details.aiReview || finding.aiSummary) && (
+        <DetailBlock title="AI evidence review">
+          <div className="space-y-2 rounded-md border border-border bg-surface p-3">
+            {details.aiReview && (
+              <dl className="grid gap-2 sm:grid-cols-3">
+                <DetailItem label="Confidence" value={details.aiReview.confidence ?? 'N/A'} />
+                <DetailItem label="False positive risk" value={details.aiReview.falsePositiveRisk ?? 'N/A'} />
+                <DetailItem label="Suggested severity" value={details.aiReview.recommendedSeverity ?? 'N/A'} />
+              </dl>
+            )}
+            <p>{details.aiReview?.reason ?? finding.aiSummary}</p>
+            {details.aiReview?.recommendedNextStep && (
+              <p className="text-muted">{details.aiReview.recommendedNextStep}</p>
+            )}
+          </div>
+        </DetailBlock>
+      )}
+
+      <DetailBlock title="Steps to reproduce in Postman">
+        <ol className="list-decimal space-y-1 pl-5">
+          {(details.stepsToReproducePostman ?? []).map((step, index) => (
+            <li key={`${step}-${index}`}>{step}</li>
+          ))}
+          {(!details.stepsToReproducePostman || details.stepsToReproducePostman.length === 0) && (
+            <li>Repeat the scenario shown in the evidence section.</li>
+          )}
+        </ol>
+      </DetailBlock>
+
+      <DetailBlock title="Expected behaviour">
+        <p>{details.expectedBehaviour ?? 'The endpoint should return the configured safe response.'}</p>
+      </DetailBlock>
+
+      <DetailBlock title="Recommended fix">
+        <p>{details.recommendedFix ?? finding.recommendation ?? 'No recommendation provided.'}</p>
+      </DetailBlock>
+
+      <DetailBlock title="Retest criteria">
+        <p>{details.retestCriteria ?? 'Repeat the test and confirm the finding no longer appears.'}</p>
+      </DetailBlock>
+    </div>
+  );
+}
+
+function DetailBlock({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <section>
+      <h4 className="mb-1 text-xs font-semibold uppercase text-muted">{title}</h4>
+      <div className="text-ink">{children}</div>
+    </section>
+  );
+}
+
+function DetailItem({ label, value }: { label: string; value: string | number }) {
+  return (
+    <div className="rounded-md bg-surface p-2">
+      <dt className="text-xs text-muted">{label}</dt>
+      <dd className="mt-1 font-medium">{value}</dd>
+    </div>
+  );
+}
+
+function ResultsTable({ results }: { results: TestRun['results'] }) {
+  const [openId, setOpenId] = useState<string | null>(null);
+  const functionalTypes = new Set([
+    'baseline',
+    'input_validation',
+    'required_fields',
+    'http_method',
+    'functional_response',
+    'content_negotiation',
+    'abuse_probes',
+  ]);
+  const businessTypes = new Set(['business_rule']);
+  const securityTypes = new Set([
+    'authentication',
+    'jwt_hardening',
+    'authorization',
+    'injection',
+    'security_headers',
+    'cors_preflight',
+    'data_protection',
+  ]);
+  const performanceTypes = new Set(['rate_limit', 'performance_stability']);
+  const groups = [
+    {
+      title: 'Functional checks',
+      results: results.filter((result) => functionalTypes.has(result.testType)),
+    },
+    {
+      title: 'Security checks',
+      results: results.filter((result) => securityTypes.has(result.testType)),
+    },
+    {
+      title: 'Business requirement checks',
+      results: results.filter((result) => businessTypes.has(result.testType)),
+    },
+    {
+      title: 'Performance checks',
+      results: results.filter((result) => performanceTypes.has(result.testType)),
+    },
+    {
+      title: 'Other checks',
+      results: results.filter(
+        (result) =>
+          !functionalTypes.has(result.testType) &&
+          !securityTypes.has(result.testType) &&
+          !businessTypes.has(result.testType) &&
+          !performanceTypes.has(result.testType),
+      ),
+    },
+  ].filter((group) => group.results.length > 0);
+
+  return (
+    <div>
+      <h3 className="mb-3 text-sm font-semibold">Test results</h3>
+      <div className="max-h-[480px] space-y-4 overflow-auto">
+        {groups.map((group) => (
+          <section key={group.title} className="rounded-md border border-border">
+            <div className="flex items-center justify-between bg-surface px-3 py-2">
+              <h4 className="text-xs font-semibold uppercase text-muted">{group.title}</h4>
+              <span className="text-xs text-muted">{group.results.length}</span>
+            </div>
+            <table className="w-full table-fixed text-left text-sm">
+              <thead className="bg-white text-xs uppercase text-muted">
+                <tr>
+                  <th className="px-3 py-2">Scenario</th>
+                  <th className="w-24 px-3 py-2">Status</th>
+                  <th className="w-24 px-3 py-2">Code</th>
+                </tr>
+              </thead>
+              <tbody>
+                {group.results.map((result) => {
+                  const isOpen = openId === result.id;
+                  return (
+                    <Fragment key={result.id}>
+                      <tr className="border-t border-border">
+                        <td className="px-3 py-2">
+                          <button
+                            className="flex w-full items-start justify-between gap-3 text-left"
+                            onClick={() => setOpenId(isOpen ? null : result.id)}
+                          >
+                            <span className="min-w-0">
+                              <span className="block truncate font-medium">{result.scenario}</span>
+                              <span className="block truncate text-xs text-muted">{result.evidence}</span>
+                            </span>
+                            <ChevronDown
+                              size={16}
+                              className={`mt-1 shrink-0 transition ${isOpen ? 'rotate-180' : ''}`}
+                              aria-hidden="true"
+                            />
+                          </button>
+                        </td>
+                        <td className="px-3 py-2">
+                          <StatusBadge value={result.status} />
+                        </td>
+                        <td className="px-3 py-2">{result.responseCode ?? '-'}</td>
+                      </tr>
+                      {isOpen && (
+                        <tr className="border-t border-border bg-white">
+                          <td className="px-3 py-3" colSpan={3}>
+                            <TestResultDetails result={result} />
+                          </td>
+                        </tr>
+                      )}
+                    </Fragment>
+                  );
+                })}
+                {group.results.length === 0 && (
+                  <tr>
+                    <td className="px-3 py-4 text-sm text-muted" colSpan={3}>
+                      No checks in this group.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </section>
+        ))}
+        {results.length === 0 && <p className="text-sm text-muted">No results yet.</p>}
+      </div>
+    </div>
+  );
+}
+
+function TestResultDetails({ result }: { result: TestRun['results'][number] }) {
+  const request = result.requestSnapshot as Record<string, unknown> | null | undefined;
+  const response = result.responseSnapshot as Record<string, unknown> | null | undefined;
+
+  return (
+    <div className="space-y-4 text-sm">
+      <DetailBlock title="Execution">
+        <dl className="grid gap-2 sm:grid-cols-2">
+          <DetailItem label="Test type" value={result.testType} />
+          <DetailItem label="Scenario" value={result.scenario} />
+          <DetailItem label="Status" value={result.status} />
+          <DetailItem label="Response code" value={result.responseCode ?? 'N/A'} />
+          <DetailItem label="Response time" value={result.responseTime ? `${result.responseTime}ms` : 'N/A'} />
+          <DetailItem label="Evidence" value={result.evidence ?? 'N/A'} />
+        </dl>
+      </DetailBlock>
+
+      {request && (
+        <DetailBlock title="Request snapshot">
+          <dl className="mb-2 grid gap-2 sm:grid-cols-2">
+            <DetailItem label="Method" value={String(request.method ?? 'N/A')} />
+            <DetailItem label="URL" value={String(request.url ?? 'N/A')} />
+          </dl>
+          {'headers' in request && <JsonBlock label="Headers" value={request.headers} />}
+          {'body' in request && request.body !== undefined && request.body !== null && request.body !== '' && (
+            <JsonBlock label="Body" value={request.body} />
+          )}
+        </DetailBlock>
+      )}
+
+      {response && (
+        <DetailBlock title="Response snapshot">
+          {'headers' in response && <JsonBlock label="Headers" value={response.headers} />}
+          {'body' in response && <JsonBlock label="Body" value={response.body} />}
+        </DetailBlock>
+      )}
+    </div>
+  );
+}
+
+function JsonBlock({ label, value }: { label: string; value: unknown }) {
+  return (
+    <div className="mt-2">
+      <p className="mb-1 text-xs text-muted">{label}</p>
+      <pre className="max-h-64 overflow-auto rounded-md bg-slate-950 p-3 text-xs text-slate-50">
+        {typeof value === 'string' ? value : JSON.stringify(value, null, 2)}
+      </pre>
+    </div>
+  );
+}
