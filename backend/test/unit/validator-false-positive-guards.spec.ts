@@ -1179,6 +1179,90 @@ describe('validator false-positive guards', () => {
     expect(result.warnings).toEqual(expect.arrayContaining(['AI enrichment did not complete: temporary failure']));
   });
 
+  it('translates plain-text API contracts into executable policy fields when AI is unavailable', async () => {
+    const { TestingService } = await import('../../src/modules/testing/testing.service');
+    const service = Object.create(TestingService.prototype) as any;
+    service.endpointsService = {
+      findOwned: jest.fn().mockResolvedValue({
+        id: 'endpoint-1',
+        method: 'GET',
+        url: 'https://api.example.com/plans?page=0&size=20',
+        curlRaw: null,
+        headers: { apikey: 'secret', companycode: 'Postman', Authorization: 'Bearer token' },
+        queryParams: { page: '0', size: '20' },
+        body: null,
+        scenarioModel: {
+          endpointType: 'collection',
+          method: 'GET',
+          url: 'https://api.example.com/plans?page=0&size=20',
+          path: '/plans',
+          parameters: [],
+          riskCategory: 'low',
+        },
+      }),
+    };
+    service.aiService = {
+      translateApiContract: jest.fn().mockResolvedValue(null),
+      status: jest.fn().mockReturnValue({ configured: false, model: 'gpt-5-mini', lastError: null }),
+    };
+
+    const result = await service.translateApiContract(
+      'endpoint-1',
+      'user-1',
+      `
+Headers
+apikey: required(string)
+companycode: required(string)
+Authorization: required(string)
+tenantId: (integer)
+Optional. Required when mvneId is provided.
+
+Query Parameters
+planType: (one of esim, combo, did, voice, credit)
+page: required(integer - default: 0 - minimum: 0)
+size: required(integer - default: 10 - minimum: 1 - maximum: 1000)
+
+HTTP status code 200
+HTTP status code 401
+HTTP status code 403
+HTTP status code 422
+
+{
+  "data": [],
+  "pagination": { "page": 0, "size": 20 }
+}
+`,
+    );
+
+    const policy = result.policy as Record<string, any>;
+    expect(policy.expectedSuccessStatuses).toEqual([200]);
+    expect(policy.expectedAuthFailureStatuses).toEqual([401]);
+    expect(policy.expectedAuthorizationFailureStatuses).toEqual([403]);
+    expect(policy.expectedValidationFailureStatuses).toEqual([422]);
+    expect(policy.requestSchema.requiredFields).toEqual(
+      expect.arrayContaining([
+        { name: 'apikey', location: 'header' },
+        { name: 'companycode', location: 'header' },
+        { name: 'Authorization', location: 'header' },
+        { name: 'page', location: 'query' },
+        { name: 'size', location: 'query' },
+      ]),
+    );
+    expect(policy.businessRules).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ type: 'negative_case', field: 'planType', fieldLocation: 'query' }),
+        expect.objectContaining({ type: 'numeric_boundary', field: 'page', testValues: [-1] }),
+        expect.objectContaining({ type: 'numeric_boundary', field: 'size', testValues: [1001] }),
+        expect.objectContaining({ type: 'conditional_required', removeFields: ['tenantId'] }),
+        expect.objectContaining({ type: 'list_pagination' }),
+      ]),
+    );
+    expect(policy.businessRules).not.toEqual(
+      expect.arrayContaining([expect.objectContaining({ field: 'currency', type: 'negative_case' })]),
+    );
+    expect(policy.maxRequestsPerRun).toBeGreaterThan(24);
+  });
+
   it('does not drop approved business rules when max request limit is reached', () => {
     const cases = [
       {

@@ -142,6 +142,7 @@ export type BusinessValidationRule = {
     | 'negative_case'
     | 'numeric_boundary'
     | 'mass_assignment'
+    | 'conditional_required'
     | 'response_assertion'
     | 'list_pagination'
     | 'no_nested_lists';
@@ -149,6 +150,8 @@ export type BusinessValidationRule = {
   field?: string;
   fieldLocation?: 'header' | 'query' | 'body' | 'response' | 'any';
   removeField?: string;
+  removeFields?: string[];
+  setFields?: Record<string, unknown>;
   addFields?: Record<string, unknown>;
   testValues?: unknown[];
   expectedStatuses?: number[];
@@ -162,6 +165,13 @@ export type BusinessRuleTranslation = {
   source?: 'ai' | 'hybrid' | 'rule_engine' | 'unavailable';
   ai?: AiStatus;
   rules: BusinessValidationRule[];
+  warnings: string[];
+};
+
+export type ApiContractTranslation = {
+  source?: 'ai' | 'hybrid' | 'rule_engine' | 'unavailable';
+  ai?: AiStatus;
+  policy: Record<string, unknown>;
   warnings: string[];
 };
 

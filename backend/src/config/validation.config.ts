@@ -35,6 +35,8 @@ export type EffectiveValidationPolicy = {
     tokenJsonPath?: string;
     targetHeader?: string;
     prefix?: string;
+    tokenTtlSeconds?: number;
+    refreshSkewSeconds?: number;
   };
   realisticTestData?: {
     alternateValues?: Record<string, unknown[]>;
@@ -94,6 +96,7 @@ export type BusinessValidationRule = {
     | 'negative_case'
     | 'numeric_boundary'
     | 'mass_assignment'
+    | 'conditional_required'
     | 'response_assertion'
     | 'list_pagination'
     | 'no_nested_lists';
@@ -101,6 +104,8 @@ export type BusinessValidationRule = {
   field?: string;
   fieldLocation?: 'header' | 'query' | 'body' | 'response' | 'any';
   removeField?: string;
+  removeFields?: string[];
+  setFields?: Record<string, unknown>;
   addFields?: Record<string, unknown>;
   testValues?: unknown[];
   expectedStatuses?: number[];
@@ -147,7 +152,7 @@ export const defaultValidationPolicy: EffectiveValidationPolicy = {
     'cache-control',
     'access-control-allow-origin',
   ],
-  authSetup: { enabled: false },
+  authSetup: { enabled: false, tokenTtlSeconds: 900, refreshSkewSeconds: 120 },
   realisticTestData: { alternateValues: {} },
   requestSchema: {
     enabled: true,

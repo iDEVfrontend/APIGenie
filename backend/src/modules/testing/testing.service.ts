@@ -40,6 +40,16 @@ import { PerformanceBudgetValidator } from './validators/performance-budget.vali
 export class TestingService {
   private readonly generators: Validator[];
   private readonly analyzersByType: Map<string, Validator>;
+  private readonly projectAuthCache = new Map<
+    string,
+    {
+      token: string;
+      header: string;
+      prefix: string;
+      expiresAtMs: number | null;
+      setupKey: string;
+    }
+  >();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -121,16 +131,10 @@ export class TestingService {
   async run(endpointId: string, userId: string) {
     const endpoint = await this.endpointsService.findOwned(endpointId, userId);
     const request = await this.resolveEndpointRequest(endpoint);
-    const policyRecord = await this.prisma.validationPolicy.findFirst({
-      where: {
-        isActive: true,
-        OR: [{ endpointId }, { projectId: endpoint.projectId }],
-      },
-      orderBy: { updatedAt: 'desc' },
-    });
+    const policyRecord = await this.activePolicy(endpointId, endpoint.projectId);
     let policy = this.policyResolver.resolve(policyRecord?.rules);
     policy = this.applyEndpointProfile(policy, request.scenario);
-    request.headers = await this.applyAuthSetup(request.headers, policy, request.scenario);
+    request.headers = await this.applyAuthSetup(request.headers, policy, request.scenario, endpoint.projectId);
     this.safetyPolicy.assertTargetAllowed(request.url, policy);
 
     const context: ValidationContext = {
@@ -155,10 +159,24 @@ export class TestingService {
       null,
     );
 
-    const generated = this.generators.flatMap((validator) => validator.generate(context));
-    const testCases = this.safetyPolicy.apply(generated, policy);
-    const coverage = this.coverageSummary(generated, testCases, context, policy);
+    let generated = this.generators.flatMap((validator) => validator.generate(context));
+    let testCases = this.safetyPolicy.apply(generated, policy);
+    let coverage = this.coverageSummary(generated, testCases, context, policy);
     const started = Date.now();
+    let results = (await this.executeValidationPlan(testCases, policy.requestTimeoutMs, policy.executionConcurrency, policy)).map((result) =>
+      this.businessRule.finalize(result),
+    );
+    if (this.shouldRetryWithFreshAuth(results, policy, request.scenario)) {
+      request.headers = await this.applyAuthSetup(request.headers, policy, request.scenario, endpoint.projectId, true);
+      context.headers = request.headers;
+      generated = this.generators.flatMap((validator) => validator.generate(context));
+      testCases = this.safetyPolicy.apply(generated, policy);
+      coverage = this.coverageSummary(generated, testCases, context, policy);
+      results = (await this.executeValidationPlan(testCases, policy.requestTimeoutMs, policy.executionConcurrency, policy)).map((result) =>
+        this.businessRule.finalize(result),
+      );
+    }
+
     const testRun = await this.prisma.testRun.create({
       data: {
         endpointId,
@@ -169,10 +187,6 @@ export class TestingService {
         aiSuggestions: { scenarioDefaults: aiSuggestions, coverage } as Prisma.InputJsonValue,
       },
     });
-
-    const results = (await this.executeValidationPlan(testCases, policy.requestTimeoutMs, policy.executionConcurrency, policy)).map((result) =>
-      this.businessRule.finalize(result),
-    );
 
     const createdResults = [];
     for (const result of results) {
@@ -376,16 +390,28 @@ export class TestingService {
     });
   }
 
+  async latest(endpointId: string, userId: string) {
+    await this.endpointsService.findOwned(endpointId, userId);
+    return this.prisma.testRun.findFirst({
+      where: { endpointId },
+      orderBy: [{ executedAt: 'desc' }, { createdAt: 'desc' }],
+      include: {
+        results: { orderBy: { createdAt: 'asc' } },
+        findings: { orderBy: { createdAt: 'asc' } },
+      },
+    });
+  }
+
+  async clearResults(endpointId: string, userId: string) {
+    await this.endpointsService.findOwned(endpointId, userId);
+    const deleted = await this.prisma.testRun.deleteMany({ where: { endpointId } });
+    return { endpointId, deleted: deleted.count };
+  }
+
   async readiness(endpointId: string, userId: string) {
     const endpoint = await this.endpointsService.findOwned(endpointId, userId);
     const request = await this.resolveEndpointRequest(endpoint);
-    const policyRecord = await this.prisma.validationPolicy.findFirst({
-      where: {
-        isActive: true,
-        OR: [{ endpointId }, { projectId: endpoint.projectId }],
-      },
-      orderBy: { updatedAt: 'desc' },
-    });
+    const policyRecord = await this.activePolicy(endpointId, endpoint.projectId);
     let policy = this.policyResolver.resolve(policyRecord?.rules);
     policy = this.applyEndpointProfile(policy, request.scenario);
     let safety: { status: 'passed' | 'failed'; message: string };
@@ -436,6 +462,70 @@ export class TestingService {
         },
       ],
     };
+  }
+
+  private async activePolicy(endpointId: string, projectId: string) {
+    const endpointPolicy = await this.prisma.validationPolicy.findFirst({
+      where: { isActive: true, endpointId },
+      orderBy: { updatedAt: 'desc' },
+    });
+    const projectPolicy = await this.prisma.validationPolicy.findFirst({
+      where: { isActive: true, projectId, endpointId: null },
+      orderBy: { updatedAt: 'desc' },
+    });
+    if (!endpointPolicy) return projectPolicy;
+    if (!projectPolicy) return endpointPolicy;
+
+    return {
+      ...endpointPolicy,
+      rules: this.mergePolicyRules(projectPolicy.rules, endpointPolicy.rules),
+    };
+  }
+
+  private mergePolicyRules(projectRulesValue: Prisma.JsonValue | null, endpointRulesValue: Prisma.JsonValue | null): Prisma.JsonObject {
+    const projectRules = this.asJsonObject(projectRulesValue);
+    const endpointRules = this.asJsonObject(endpointRulesValue);
+    return {
+      ...projectRules,
+      ...endpointRules,
+      authSetup: this.mergeProjectAuthSetup(projectRules.authSetup, endpointRules.authSetup),
+      performanceBudget: this.mergeObject(projectRules.performanceBudget, endpointRules.performanceBudget),
+      realisticTestData: this.mergeRealisticTestData(projectRules.realisticTestData, endpointRules.realisticTestData),
+      requestSchema: this.mergeObject(projectRules.requestSchema, endpointRules.requestSchema),
+      responseSchema: this.mergeObject(projectRules.responseSchema, endpointRules.responseSchema),
+      headerRecoveryHints: endpointRules.headerRecoveryHints ?? projectRules.headerRecoveryHints,
+      businessRules: endpointRules.businessRules ?? projectRules.businessRules,
+    };
+  }
+
+  private mergeProjectAuthSetup(projectAuth: unknown, endpointAuth: unknown): Prisma.JsonValue {
+    const projectSetup = this.asJsonObject(projectAuth);
+    if (Object.keys(projectSetup).length > 0) return projectSetup;
+    return this.toJsonValue(endpointAuth);
+  }
+
+  private mergeRealisticTestData(projectValue: unknown, endpointValue: unknown): Prisma.JsonObject {
+    const projectData = this.asJsonObject(projectValue);
+    const endpointData = this.asJsonObject(endpointValue);
+    return {
+      ...projectData,
+      ...endpointData,
+      alternateValues: this.mergeObject(projectData.alternateValues, endpointData.alternateValues),
+    };
+  }
+
+  private mergeObject(base: unknown, override: unknown): Prisma.JsonObject {
+    return { ...this.asJsonObject(base), ...this.asJsonObject(override) };
+  }
+
+  private asJsonObject(value: unknown): Prisma.JsonObject {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+    return value as Prisma.JsonObject;
+  }
+
+  private toJsonValue(value: unknown): Prisma.JsonValue {
+    if (value === undefined) return null;
+    return value as Prisma.JsonValue;
   }
 
   private coverageSummary(
@@ -605,6 +695,57 @@ export class TestingService {
     return this.aiService.status();
   }
 
+  async translateApiContract(endpointId: string, userId: string, contractText: string) {
+    const endpoint = await this.endpointsService.findOwned(endpointId, userId);
+    const request = await this.resolveEndpointRequest(endpoint);
+    const compiled = this.compileApiContractPolicy(contractText);
+    const translated = await this.withTimeout(
+      this.aiService.translateApiContract({
+        contractText: this.redactText(contractText),
+        endpoint: {
+          method: request.method,
+          path: this.redactPath(new URL(request.url).pathname),
+          endpointType: request.scenario.endpointType,
+          endpointProfile: request.scenario.endpointProfile,
+          authRequired: request.scenario.authRequired ?? null,
+        },
+        currentRequestShape: {
+          headers: Object.keys(request.headers).filter((header) => !this.isSensitiveKey(header)),
+          queryParams: Object.keys(request.queryParams),
+          bodyShape: this.safeShape(request.body),
+        },
+        safety:
+          'Return a policy fragment only. APIGenie will merge this into user-approved validation policy. Do not include secrets or destructive tests.',
+      }),
+      25000,
+      null,
+    );
+
+    if (!translated) {
+      const aiStatus = this.aiService.status();
+      return {
+        source: compiled.warnings.length > 0 || Object.keys(compiled.policy).length > 0 ? 'rule_engine' : 'unavailable',
+        ai: aiStatus,
+        policy: compiled.policy,
+        warnings: [
+          ...(aiStatus.lastError ? [`AI enrichment did not complete: ${aiStatus.lastError}`] : []),
+          ...compiled.warnings,
+        ],
+      };
+    }
+
+    const aiPolicy = this.normalizeApiContractPolicy(translated);
+    return {
+      source: Object.keys(compiled.policy).length > 0 ? 'hybrid' : 'ai',
+      ai: this.aiService.status(),
+      policy: this.mergeContractPolicies(compiled.policy, aiPolicy),
+      warnings: [
+        ...(Array.isArray(translated.warnings) ? translated.warnings.filter((entry) => typeof entry === 'string') : []),
+        ...compiled.warnings,
+      ],
+    };
+  }
+
   private compileBusinessRequirementRules(requirements: string) {
     const lower = requirements.toLowerCase();
     const rules: Array<Record<string, unknown>> = [];
@@ -656,6 +797,302 @@ export class TestingService {
     return { rules, warnings };
   }
 
+  private compileApiContractPolicy(contractText: string): { policy: Record<string, unknown>; warnings: string[] } {
+    const text = contractText.replace(/\r\n/g, '\n');
+    const warnings: string[] = [];
+    const statusCodes = [...new Set(Array.from(text.matchAll(/HTTP\s+status\s+code\s+([1-5]\d{2})/gi)).map((match) => Number(match[1])))];
+    const requiredFields = [
+      ...this.requiredFieldsFromSection(text, 'Headers', ['Query Parameters', 'HTTP status code', 'Body']).map((name) => ({
+        name,
+        location: 'header',
+      })),
+      ...this.requiredFieldsFromSection(text, 'Query Parameters', ['HTTP status code', 'Body', 'Secured by']).map((name) => ({
+        name,
+        location: 'query',
+      })),
+    ];
+    const successStatuses = statusCodes.filter((status) => status >= 200 && status < 300);
+    const authStatuses = statusCodes.filter((status) => status === 401);
+    const forbiddenStatuses = statusCodes.filter((status) => status === 403);
+    const validationStatuses = statusCodes.filter((status) => [400, 409, 422].includes(status));
+    const businessRules: Array<Record<string, unknown>> = [];
+    const queryConstraints = this.queryConstraintRules(text);
+    warnings.push(...queryConstraints.warnings);
+    for (const rule of queryConstraints.rules) businessRules.push(rule);
+    for (const rule of this.conditionalHeaderRules(text)) businessRules.push(rule);
+    if (/"data"\s*:\s*\[/i.test(text) && /"pagination"\s*:/i.test(text)) {
+      businessRules.push({
+        name: 'List responses must be paginated',
+        type: 'list_pagination',
+        enabled: true,
+        expectedStatuses: successStatuses.length ? successStatuses : [200],
+        summary: 'The contract shows a list response with pagination metadata.',
+      });
+    }
+    const nullableFields = [...new Set(Array.from(text.matchAll(/"([A-Za-z][A-Za-z0-9_]*)"\s*:\s*null/g)).map((match) => match[1]))];
+    const selectedRequiredFields = this.dedupeRequiredFields(requiredFields);
+    const selectedBusinessRules = this.dedupeBusinessRules(businessRules);
+    const policy: Record<string, unknown> = {
+      maxRequestsPerRun: this.recommendedRequestLimit(selectedBusinessRules.length, selectedRequiredFields.length),
+      requestSchema: {
+        enabled: true,
+        mode: 'contractAware',
+        requiredFields: selectedRequiredFields,
+      },
+      responseSchema: {
+        enabled: true,
+        mode: 'contractAware',
+        flagNullOnlyWhen: 'fieldIsRequiredAndNonNullable',
+        nullableFields,
+        nonNullableFields: [],
+        severity: {
+          nullableAllowed: 'suppress',
+          requiredFieldNull: 'major',
+          unknownFieldNull: 'suppress',
+        },
+      },
+      businessRules: selectedBusinessRules,
+    };
+    if (successStatuses.length > 0) policy.expectedSuccessStatuses = successStatuses;
+    if (authStatuses.length > 0) policy.expectedAuthFailureStatuses = authStatuses;
+    if (forbiddenStatuses.length > 0) policy.expectedAuthorizationFailureStatuses = forbiddenStatuses;
+    if (validationStatuses.length > 0) policy.expectedValidationFailureStatuses = validationStatuses;
+    if (requiredFields.length === 0) {
+      warnings.push('No required request headers, query parameters, or body fields were detected from the contract text.');
+    }
+    if (/must belong to|belongs to/i.test(text)) {
+      warnings.push(
+        'Relationship rules such as tenantId/mvneId/mvnoId ownership require realistic alternate values in policy data for strong IDOR/authorization validation.',
+      );
+    }
+    return { policy, warnings };
+  }
+
+  private requiredFieldsFromSection(text: string, section: string, stopSections: string[]): string[] {
+    const sectionText = this.sectionText(text, section, stopSections);
+    return Array.from(sectionText.matchAll(/^([A-Za-z][A-Za-z0-9_-]*)\s*:\s*required\b/gim)).map((match) => match[1]);
+  }
+
+  private sectionText(text: string, section: string, stopSections: string[]): string {
+    const start = text.search(new RegExp(`^${section}\\s*$`, 'im'));
+    if (start < 0) return '';
+    const after = text.slice(start);
+    const stops = stopSections
+      .map((stop) => after.slice(section.length).search(new RegExp(`^${stop}\\s*$`, 'im')))
+      .filter((index) => index >= 0)
+      .map((index) => index + section.length);
+    return stops.length > 0 ? after.slice(0, Math.min(...stops)) : after;
+  }
+
+  private queryConstraintRules(text: string): { rules: Array<Record<string, unknown>>; warnings: string[] } {
+    const queryText = this.sectionText(text, 'Query Parameters', ['HTTP status code', 'Body', 'Secured by']);
+    const rules: Array<Record<string, unknown>> = [];
+    const warnings: string[] = [];
+    const validationStatuses = [400, 422, 401, 403, 404];
+    for (const block of this.parameterBlocks(queryText)) {
+      const field = block.name;
+      const descriptor = block.text;
+      const details = block.text;
+      const enumMatch = descriptor.match(/one of\s+([^)]*)/i);
+      if (enumMatch) {
+        const values = enumMatch[1]
+          .split(/,\s*/)
+          .map((entry) => entry.trim())
+          .filter(Boolean);
+        rules.push({
+          name: `${field} must reject unsupported enum values`,
+          type: 'negative_case',
+          enabled: true,
+          field,
+          fieldLocation: 'query',
+          testValues: ['APIGENIE_INVALID_ENUM'],
+          expectedStatuses: validationStatuses,
+          summary: `Allowed values: ${values.join(', ')}.`,
+        });
+      }
+      const minimum = this.numberAfter(details + descriptor, 'minimum');
+      const maximum = this.numberAfter(details + descriptor, 'maximum');
+      if (minimum !== null) {
+        rules.push({
+          name: `${field} must reject values below ${minimum}`,
+          type: 'numeric_boundary',
+          enabled: true,
+          field,
+          fieldLocation: 'query',
+          testValues: [minimum - 1],
+          expectedStatuses: validationStatuses,
+          summary: `${field} has documented minimum ${minimum}.`,
+        });
+      }
+      if (maximum !== null) {
+        rules.push({
+          name: `${field} must reject values above ${maximum}`,
+          type: 'numeric_boundary',
+          enabled: true,
+          field,
+          fieldLocation: 'query',
+          testValues: [maximum + 1],
+          expectedStatuses: validationStatuses,
+          summary: `${field} has documented maximum ${maximum}.`,
+        });
+      }
+      if (/ISO\s*4217|currency code/i.test(details + descriptor)) {
+        if (!this.explicitlyRejectsInvalidValues(details + descriptor)) {
+          warnings.push(
+            `${field} is documented as a formatted value, but the contract does not explicitly say invalid values must be rejected. APIGenie did not create a failing validation rule for it.`,
+          );
+          continue;
+        }
+        rules.push({
+          name: `${field} must reject invalid currency codes`,
+          type: 'negative_case',
+          enabled: true,
+          field,
+          fieldLocation: 'query',
+          testValues: ['INVALID_CURRENCY'],
+          expectedStatuses: validationStatuses,
+          summary: `${field} is documented as an ISO 4217 currency code.`,
+        });
+      }
+    }
+    return { rules, warnings };
+  }
+
+  private explicitlyRejectsInvalidValues(value: string): boolean {
+    return /\b(reject|invalid|validation error|unprocessable|bad request|must fail|should fail|400|422)\b/i.test(value);
+  }
+
+  private recommendedRequestLimit(businessRuleCount: number, requiredFieldCount: number): number {
+    return Math.min(60, Math.max(24, 24 + businessRuleCount + Math.ceil(requiredFieldCount / 2)));
+  }
+
+  private conditionalHeaderRules(text: string): Array<Record<string, unknown>> {
+    const rules: Array<Record<string, unknown>> = [];
+    const validationStatuses = [400, 422, 401, 403, 404];
+    const headerText = this.sectionText(text, 'Headers', ['Query Parameters', 'HTTP status code', 'Body', 'Secured by']);
+    for (const block of this.parameterBlocks(headerText)) {
+      const match = block.text.match(/Required when\s+([A-Za-z][A-Za-z0-9_-]*)\s+is provided/i);
+      if (!match) continue;
+      const required = block.name;
+      const trigger = match[1];
+      rules.push({
+        name: `${required} is required when ${trigger} is provided`,
+        type: 'conditional_required',
+        enabled: true,
+        fieldLocation: 'header',
+        setFields: { [trigger]: '1' },
+        removeFields: [required],
+        expectedStatuses: validationStatuses,
+        summary: `The contract states ${required} is required when ${trigger} is provided.`,
+      });
+    }
+    return rules;
+  }
+
+  private parameterBlocks(sectionText: string): Array<{ name: string; text: string }> {
+    const lines = sectionText.split('\n');
+    const blocks: Array<{ name: string; text: string[] }> = [];
+    for (const line of lines) {
+      const header = line.match(/^([A-Za-z][A-Za-z0-9_-]*)\s*:\s*(.*)$/);
+      if (header) {
+        blocks.push({ name: header[1], text: [header[2]] });
+        continue;
+      }
+      if (blocks.length > 0) blocks[blocks.length - 1].text.push(line);
+    }
+    return blocks.map((block) => ({ name: block.name, text: block.text.join('\n') }));
+  }
+
+  private numberAfter(value: string, label: string): number | null {
+    const match = value.match(new RegExp(`${label}\\s*:?\\s*(-?\\d+)`, 'i'));
+    return match ? Number(match[1]) : null;
+  }
+
+  private dedupeRequiredFields(fields: Array<{ name: string; location: string }>) {
+    const seen = new Set<string>();
+    return fields.filter((field) => {
+      const key = `${field.location}:${field.name.toLowerCase()}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  }
+
+  private normalizeApiContractPolicy(value: Record<string, unknown>): Record<string, unknown> {
+    const requiredFields = this.dedupeRequiredFields(
+      Array.isArray(value.requiredFields)
+        ? value.requiredFields
+            .filter((field): field is Record<string, unknown> => Boolean(field) && typeof field === 'object' && !Array.isArray(field))
+            .filter((field) => typeof field.name === 'string' && ['header', 'query', 'body'].includes(String(field.location)))
+            .map((field) => ({ name: String(field.name), location: String(field.location) }))
+        : [],
+    );
+    return {
+      ...(this.validStatusArray(value.expectedSuccessStatuses).length
+        ? { expectedSuccessStatuses: this.validStatusArray(value.expectedSuccessStatuses) }
+        : {}),
+      ...(this.validStatusArray(value.expectedAuthFailureStatuses).length
+        ? { expectedAuthFailureStatuses: this.validStatusArray(value.expectedAuthFailureStatuses) }
+        : {}),
+      ...(this.validStatusArray(value.expectedAuthorizationFailureStatuses).length
+        ? { expectedAuthorizationFailureStatuses: this.validStatusArray(value.expectedAuthorizationFailureStatuses) }
+        : {}),
+      ...(this.validStatusArray(value.expectedValidationFailureStatuses).length
+        ? { expectedValidationFailureStatuses: this.validStatusArray(value.expectedValidationFailureStatuses) }
+        : {}),
+      ...(Number.isInteger(value.maxRequestsPerRun) ? { maxRequestsPerRun: Math.min(60, Math.max(1, Number(value.maxRequestsPerRun))) } : {}),
+      requestSchema: {
+        enabled: true,
+        mode: 'contractAware',
+        requiredFields,
+      },
+      responseSchema: {
+        enabled: true,
+        mode: 'contractAware',
+        flagNullOnlyWhen: 'fieldIsRequiredAndNonNullable',
+        nullableFields: this.stringArray(value.nullableFields),
+        nonNullableFields: this.stringArray(value.nonNullableFields),
+        severity: {
+          nullableAllowed: 'suppress',
+          requiredFieldNull: 'major',
+          unknownFieldNull: 'suppress',
+        },
+      },
+      businessRules: this.normalizeBusinessRules(value.businessRules),
+    };
+  }
+
+  private mergeContractPolicies(base: Record<string, unknown>, incoming: Record<string, unknown>): Record<string, unknown> {
+    const baseRequest = (base.requestSchema ?? {}) as Record<string, unknown>;
+    const incomingRequest = (incoming.requestSchema ?? {}) as Record<string, unknown>;
+    const baseResponse = (base.responseSchema ?? {}) as Record<string, unknown>;
+    const incomingResponse = (incoming.responseSchema ?? {}) as Record<string, unknown>;
+    return {
+      ...base,
+      ...incoming,
+      requestSchema: {
+        ...baseRequest,
+        ...incomingRequest,
+        requiredFields: this.dedupeRequiredFields([
+          ...((baseRequest.requiredFields as Array<{ name: string; location: string }> | undefined) ?? []),
+          ...((incomingRequest.requiredFields as Array<{ name: string; location: string }> | undefined) ?? []),
+        ]),
+      },
+      responseSchema: {
+        ...baseResponse,
+        ...incomingResponse,
+        nullableFields: [...new Set([...this.stringArray(baseResponse.nullableFields), ...this.stringArray(incomingResponse.nullableFields)])],
+        nonNullableFields: [
+          ...new Set([...this.stringArray(baseResponse.nonNullableFields), ...this.stringArray(incomingResponse.nonNullableFields)]),
+        ],
+      },
+      businessRules: this.dedupeBusinessRules([
+        ...(((base.businessRules as Array<Record<string, unknown>> | undefined) ?? []) as Array<Record<string, unknown>>),
+        ...(((incoming.businessRules as Array<Record<string, unknown>> | undefined) ?? []) as Array<Record<string, unknown>>),
+      ]),
+    };
+  }
+
   private normalizeBusinessRules(value: unknown) {
     if (!Array.isArray(value)) return [];
     return value
@@ -669,6 +1106,7 @@ export class TestingService {
             'negative_case',
             'numeric_boundary',
             'mass_assignment',
+            'conditional_required',
             'response_assertion',
             'list_pagination',
             'no_nested_lists',
@@ -683,6 +1121,8 @@ export class TestingService {
           field: typeof record.field === 'string' ? record.field : undefined,
           fieldLocation: typeof record.fieldLocation === 'string' ? record.fieldLocation : undefined,
           removeField: typeof record.removeField === 'string' ? record.removeField : undefined,
+          removeFields: this.stringArray(record.removeFields),
+          setFields: this.parseJsonRecord(record.setFieldsJson) ?? this.recordValue(record.setFields),
           addFields: this.parseJsonRecord(record.addFieldsJson),
           testValues: this.parseJsonArray(record.testValuesJson),
           expectedStatuses: this.validStatusArray(record.expectedStatuses),
@@ -703,6 +1143,10 @@ export class TestingService {
     } catch {
       return undefined;
     }
+  }
+
+  private recordValue(value: unknown): Record<string, unknown> | undefined {
+    return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
   }
 
   private parseJsonArray(value: unknown): unknown[] {
@@ -758,10 +1202,19 @@ export class TestingService {
     headers: Record<string, string>,
     policy: ReturnType<PolicyResolverService['resolve']>,
     scenario: ApiScenario,
+    projectId: string,
+    forceRefresh = false,
   ) {
     const setup = policy.authSetup;
     if (scenario.authRequired === false || scenario.endpointProfile === 'public_auth_flow') return headers;
     if (!setup?.enabled || !setup.curlRaw) return headers;
+    const header = setup.targetHeader ?? 'Authorization';
+    const prefix = setup.prefix ?? 'Bearer ';
+    const setupKey = this.authSetupKey(setup);
+    const cached = this.projectAuthCache.get(projectId);
+    if (!forceRefresh && cached && cached.header === header && cached.prefix === prefix && cached.setupKey === setupKey && this.cachedTokenValid(cached, setup)) {
+      return { ...headers, [header]: this.authHeaderValue(cached.token, prefix) };
+    }
     try {
       const parsed = this.curlParser.parse(setup.curlRaw);
       const result = await this.executor.execute(
@@ -777,14 +1230,72 @@ export class TestingService {
         policy.requestTimeoutMs,
       );
       if (result.status !== 'passed') return headers;
-      const token = this.valueAtPath((result.responseSnapshot as { body?: unknown })?.body, setup.tokenJsonPath ?? 'auth');
+      const responseBody = (result.responseSnapshot as { body?: unknown })?.body;
+      const token = this.valueAtPath(responseBody, setup.tokenJsonPath ?? 'auth') ?? this.discoverToken(responseBody);
       if (!token) return headers;
-      const header = setup.targetHeader ?? 'Authorization';
-      const prefix = setup.prefix ?? 'Bearer ';
-      return { ...headers, [header]: `${prefix}${token}` };
+      this.projectAuthCache.set(projectId, {
+        token,
+        header,
+        prefix,
+        expiresAtMs: this.tokenExpiryMs(token, setup.tokenTtlSeconds),
+        setupKey,
+      });
+      return { ...headers, [header]: this.authHeaderValue(token, prefix) };
     } catch {
       return headers;
     }
+  }
+
+  private shouldRetryWithFreshAuth(
+    results: TestExecutionResult[],
+    policy: ReturnType<PolicyResolverService['resolve']>,
+    scenario: ApiScenario,
+  ): boolean {
+    if (scenario.authRequired === false || scenario.endpointProfile === 'public_auth_flow') return false;
+    if (!policy.authSetup?.enabled || !policy.authSetup.curlRaw) return false;
+    const baseline = results.find((result) => result.testCase.type === 'baseline');
+    return baseline?.responseCode === 401;
+  }
+
+  private cachedTokenValid(
+    cached: { expiresAtMs: number | null },
+    setup: NonNullable<ReturnType<PolicyResolverService['resolve']>['authSetup']>,
+  ): boolean {
+    if (!cached.expiresAtMs) return true;
+    const skewMs = Math.max(0, setup.refreshSkewSeconds ?? 120) * 1000;
+    return Date.now() + skewMs < cached.expiresAtMs;
+  }
+
+  private tokenExpiryMs(token: string, ttlSeconds?: number): number | null {
+    const jwtExpiry = this.jwtExpiryMs(token);
+    if (jwtExpiry) return jwtExpiry;
+    const ttl = Number.isFinite(ttlSeconds) ? Number(ttlSeconds) : 900;
+    return ttl > 0 ? Date.now() + ttl * 1000 : null;
+  }
+
+  private jwtExpiryMs(token: string): number | null {
+    const parts = token.split('.');
+    if (parts.length < 2) return null;
+    try {
+      const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as { exp?: unknown };
+      return typeof payload.exp === 'number' ? payload.exp * 1000 : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private authSetupKey(setup: NonNullable<ReturnType<PolicyResolverService['resolve']>['authSetup']>): string {
+    return JSON.stringify({
+      curlRaw: setup.curlRaw,
+      tokenJsonPath: setup.tokenJsonPath,
+      targetHeader: setup.targetHeader,
+      prefix: setup.prefix,
+    });
+  }
+
+  private authHeaderValue(token: string, prefix: string): string {
+    if (!prefix) return token;
+    return token.toLowerCase().startsWith(prefix.trim().toLowerCase()) ? token : `${prefix}${token}`;
   }
 
   private valueAtPath(value: unknown, path: string): string | null {
@@ -795,6 +1306,66 @@ export class TestingService {
       cursor = (cursor as Record<string, unknown>)[part];
     }
     return typeof cursor === 'string' && cursor ? cursor : null;
+  }
+
+  private discoverToken(value: unknown): string | null {
+    const commonPaths = [
+      'accessToken',
+      'access_token',
+      'token',
+      'auth',
+      'jwt',
+      'bearerToken',
+      'idToken',
+      'data.accessToken',
+      'data.access_token',
+      'data.token',
+      'data.auth',
+      'data.jwt',
+      'data.bearerToken',
+      'data.idToken',
+      'data.access.token',
+      'data.authorization.token',
+      'response.accessToken',
+      'response.token',
+      'result.accessToken',
+      'result.token',
+    ];
+    for (const path of commonPaths) {
+      const token = this.valueAtPath(value, path);
+      if (token && this.looksLikeToken(token)) return token;
+    }
+    return this.findTokenCandidate(value);
+  }
+
+  private findTokenCandidate(value: unknown, depth = 0): string | null {
+    if (depth > 6 || !value || typeof value !== 'object') return null;
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        const token = this.findTokenCandidate(item, depth + 1);
+        if (token) return token;
+      }
+      return null;
+    }
+    for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+      if (typeof entry === 'string' && this.tokenKeyHint(key) && this.looksLikeToken(entry)) return entry;
+    }
+    for (const entry of Object.values(value as Record<string, unknown>)) {
+      const token = this.findTokenCandidate(entry, depth + 1);
+      if (token) return token;
+    }
+    return null;
+  }
+
+  private tokenKeyHint(key: string): boolean {
+    return /(access[_-]?token|auth[_-]?token|bearer[_-]?token|id[_-]?token|jwt|token|auth)/i.test(key);
+  }
+
+  private looksLikeToken(value: string): boolean {
+    const token = value.trim();
+    if (/^Bearer\s+\S+/i.test(token)) return true;
+    if (/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(token)) return true;
+    return token.length >= 20 && !/\s/.test(token);
   }
 
   private async schemaFindings(

@@ -1,6 +1,6 @@
 'use client';
 
-import { Fragment, FormEvent, useEffect, useMemo, useState } from 'react';
+import { Fragment, FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, Download, Edit3, FileText, LogOut, MoreVertical, Play, Plus, RefreshCw, Shield, Trash2, Wand2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input, Textarea } from '@/components/ui/input';
@@ -12,7 +12,14 @@ import { createEndpoint, deleteEndpoint, listEndpoints, updateEndpoint } from '@
 import { logout } from '@/services/auth.service';
 import { createProject, deleteProject, listProjects, updateProject } from '@/services/projects.service';
 import { createReport, listReports } from '@/services/reports.service';
-import { getBusinessRuleAiStatus, runValidation, translateBusinessRequirements } from '@/services/testing.service';
+import {
+  clearValidationResults,
+  getBusinessRuleAiStatus,
+  getLatestValidationRun,
+  runValidation,
+  translateApiContract,
+  translateBusinessRequirements,
+} from '@/services/testing.service';
 import { getRequestReadiness, listValidationPolicies, upsertValidationPolicy } from '@/services/validation-policies.service';
 
 export function Dashboard({
@@ -41,6 +48,7 @@ export function Dashboard({
   const [endpointPendingEdit, setEndpointPendingEdit] = useState<Endpoint | null>(null);
   const [endpointPendingDelete, setEndpointPendingDelete] = useState<Endpoint | null>(null);
   const [projectPendingDelete, setProjectPendingDelete] = useState<Project | null>(null);
+  const [authSetupProject, setAuthSetupProject] = useState<Project | null>(null);
   const [policyEditorOpen, setPolicyEditorOpen] = useState(false);
 
   const selectedProject = useMemo(
@@ -65,6 +73,26 @@ export function Dashboard({
       setReports([]);
     }
   }, [selectedProjectId]);
+
+  useEffect(() => {
+    if (!selectedEndpointId) {
+      setTestRun(null);
+      return;
+    }
+    let cancelled = false;
+    async function loadLatestRun() {
+      try {
+        const latest = await getLatestValidationRun(selectedEndpointId);
+        if (!cancelled) setTestRun(latest);
+      } catch (caught) {
+        if (!cancelled) showError(caught);
+      }
+    }
+    void loadLatestRun();
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedEndpointId]);
 
   useEffect(() => {
     if (!validating) return;
@@ -199,9 +227,9 @@ export function Dashboard({
                 setSelectedProjectId(projectId);
               }
               setSelectedEndpointId('');
-              setTestRun(null);
               setAddRequestProjectId(projectId);
             }}
+            onConfigureAuth={(project) => setAuthSetupProject(project)}
             onRenameProject={async (project) => {
               const nextName = window.prompt('Rename project', project.name);
               if (!nextName || nextName.trim() === project.name) return;
@@ -227,7 +255,6 @@ export function Dashboard({
               if (selectedProjectId !== projectId) {
                 setSelectedProjectId(projectId);
                 setSelectedEndpointId('');
-                setTestRun(null);
               }
             }}
             onSelectEndpoint={setSelectedEndpointId}
@@ -249,9 +276,15 @@ export function Dashboard({
             selectedEndpoint={selectedEndpoint}
             hasValidationResults={Boolean(testRun)}
             onConfigurePolicy={() => setPolicyEditorOpen(true)}
-            onClearResults={() => {
-              setTestRun(null);
-              setMessage('Current validation results cleared.');
+            onClearResults={async () => {
+              if (!selectedEndpointId) return;
+              try {
+                await clearValidationResults(selectedEndpointId);
+                setTestRun(null);
+                setMessage('Current validation results cleared.');
+              } catch (caught) {
+                showError(caught);
+              }
             }}
             onRun={async () => {
               if (!selectedEndpointId) return;
@@ -306,7 +339,6 @@ export function Dashboard({
             setSelectedProjectId(endpoint.projectId);
             setExpandedProjectId(endpoint.projectId);
             setSelectedEndpointId(endpoint.id);
-            setTestRun(null);
             setAddRequestProjectId(null);
             setMessage('Request added successfully.');
           }}
@@ -343,6 +375,18 @@ export function Dashboard({
         />
       )}
 
+      {authSetupProject && (
+        <ProjectAuthSetupModal
+          project={authSetupProject}
+          onClose={() => setAuthSetupProject(null)}
+          onSaved={() => {
+            setAuthSetupProject(null);
+            setMessage('Project auth setup saved.');
+          }}
+          onError={showError}
+        />
+      )}
+
       {endpointPendingEdit && (
         <EditRequestModal
           endpoint={endpointPendingEdit}
@@ -350,7 +394,6 @@ export function Dashboard({
           onUpdated={(endpoint) => {
             setEndpoints((current) => current.map((item) => (item.id === endpoint.id ? endpoint : item)));
             setSelectedEndpointId(endpoint.id);
-            setTestRun(null);
             setEndpointPendingEdit(null);
             setMessage('Request updated successfully.');
           }}
@@ -389,8 +432,7 @@ export function Dashboard({
           onClose={() => setPolicyEditorOpen(false)}
           onSaved={() => {
             setPolicyEditorOpen(false);
-            setTestRun(null);
-            setMessage('Validation policy saved. Current results cleared.');
+            setMessage('Validation policy saved.');
           }}
           onError={showError}
         />
@@ -431,6 +473,7 @@ function ProjectSidebar({
   onRefreshProjects,
   onCreateProject,
   onAddRequest,
+  onConfigureAuth,
   onRenameProject,
   onDeleteProject,
   onEditEndpoint,
@@ -447,6 +490,7 @@ function ProjectSidebar({
   onRefreshProjects: () => void;
   onCreateProject: () => void;
   onAddRequest: (projectId: string) => void;
+  onConfigureAuth: (project: Project) => void;
   onRenameProject: (project: Project) => void;
   onDeleteProject: (project: Project) => void;
   onEditEndpoint: (endpoint: Endpoint) => void;
@@ -456,9 +500,31 @@ function ProjectSidebar({
 }) {
   const [openMenuProjectId, setOpenMenuProjectId] = useState<string | null>(null);
   const [openMenuEndpointId, setOpenMenuEndpointId] = useState<string | null>(null);
+  const sidebarRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    function closeMenusOnOutsideClick(event: PointerEvent) {
+      if (!sidebarRef.current || sidebarRef.current.contains(event.target as Node)) return;
+      setOpenMenuProjectId(null);
+      setOpenMenuEndpointId(null);
+    }
+
+    function closeMenusOnEscape(event: KeyboardEvent) {
+      if (event.key !== 'Escape') return;
+      setOpenMenuProjectId(null);
+      setOpenMenuEndpointId(null);
+    }
+
+    document.addEventListener('pointerdown', closeMenusOnOutsideClick);
+    document.addEventListener('keydown', closeMenusOnEscape);
+    return () => {
+      document.removeEventListener('pointerdown', closeMenusOnOutsideClick);
+      document.removeEventListener('keydown', closeMenusOnEscape);
+    };
+  }, []);
 
   return (
-    <nav className="sticky top-5 rounded-lg border border-border bg-white p-4 shadow-soft">
+    <nav ref={sidebarRef} className="sticky top-5 rounded-lg border border-border bg-white p-4 shadow-soft">
       <div className="mb-3 flex items-center justify-between">
         <h2 className="font-semibold">Projects</h2>
         <div className="flex gap-1">
@@ -523,6 +589,16 @@ function ProjectSidebar({
                       className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-surface"
                       onClick={() => {
                         setOpenMenuProjectId(null);
+                        onConfigureAuth(project);
+                      }}
+                    >
+                      <Shield size={15} />
+                      Auth setup
+                    </button>
+                    <button
+                      className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-surface"
+                      onClick={() => {
+                        setOpenMenuProjectId(null);
                         onRenameProject(project);
                       }}
                     >
@@ -546,19 +622,31 @@ function ProjectSidebar({
               {isExpanded && (
                 <div className="border-t border-border bg-surface/60 px-2 py-2">
                   <div className="ml-3 border-l border-border pl-3">
-                    {endpoints.map((endpoint) => (
+                    {endpoints.map((endpoint) => {
+                      const isActiveEndpoint = endpoint.id === selectedEndpointId;
+                      return (
                       <div
                         key={endpoint.id}
-                        className={`group relative flex w-full items-center gap-1 rounded-md text-xs ${
-                          endpoint.id === selectedEndpointId ? 'bg-white text-teal-950 shadow-sm' : 'hover:bg-white'
+                        className={`group relative flex w-full items-center gap-1 rounded-md border text-xs transition ${
+                          isActiveEndpoint
+                            ? 'border-teal-600 bg-teal-50 text-teal-950 shadow-sm'
+                            : 'border-transparent hover:border-border hover:bg-white'
                         }`}
                       >
-                        <span className="absolute -left-3 top-1/2 h-px w-3 bg-border" aria-hidden="true" />
+                        <span
+                          className={`absolute -left-3 top-1/2 h-px w-3 ${isActiveEndpoint ? 'bg-teal-600' : 'bg-border'}`}
+                          aria-hidden="true"
+                        />
+                        {isActiveEndpoint && <span className="absolute left-0 top-1.5 h-[calc(100%-12px)] w-1 rounded-r bg-teal-600" aria-hidden="true" />}
                         <button
-                          className="flex min-w-0 flex-1 items-center gap-2 px-2 py-2 text-left"
+                          className="flex min-w-0 flex-1 items-center gap-2 px-2 py-2 pl-3 text-left"
                           onClick={() => onSelectEndpoint(endpoint.id)}
                         >
-                          <span className="shrink-0 rounded border border-border bg-white px-1.5 py-0.5 font-semibold text-[10px]">
+                          <span
+                            className={`shrink-0 rounded border px-1.5 py-0.5 font-semibold text-[10px] ${
+                              isActiveEndpoint ? 'border-teal-600 bg-white text-teal-800' : 'border-border bg-white'
+                            }`}
+                          >
                             {endpoint.method}
                           </span>
                           <span className="min-w-0 flex-1">
@@ -601,7 +689,8 @@ function ProjectSidebar({
                           </div>
                         )}
                       </div>
-                    ))}
+                      );
+                    })}
                     {endpoints.length === 0 && <p className="text-xs text-muted">No endpoints yet.</p>}
                   </div>
                 </div>
@@ -975,6 +1064,223 @@ function DeleteRequestModal({
   );
 }
 
+function ProjectAuthSetupModal({
+  project,
+  onClose,
+  onSaved,
+  onError,
+}: {
+  project: Project;
+  onClose: () => void;
+  onSaved: () => void;
+  onError: (caught: unknown) => void;
+}) {
+  const [policyId, setPolicyId] = useState<string | undefined>();
+  const [existingRules, setExistingRules] = useState<Record<string, unknown>>({});
+  const [enabled, setEnabled] = useState(false);
+  const [method, setMethod] = useState('POST');
+  const [loginUrl, setLoginUrl] = useState('');
+  const [headersJson, setHeadersJson] = useState(JSON.stringify({}, null, 2));
+  const [payloadJson, setPayloadJson] = useState(JSON.stringify({}, null, 2));
+  const [tokenJsonPath, setTokenJsonPath] = useState('data.accessToken');
+  const [targetHeader, setTargetHeader] = useState('Authorization');
+  const [prefix, setPrefix] = useState('Bearer ');
+  const [tokenTtlSeconds, setTokenTtlSeconds] = useState(900);
+  const [refreshSkewSeconds, setRefreshSkewSeconds] = useState(120);
+  const [rawRequest, setRawRequest] = useState('');
+  const [localMessage, setLocalMessage] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    async function loadAuthSetup() {
+      try {
+        const policies = await listValidationPolicies(project.id);
+        const target = policies.find((policy) => policy.scope === 'project' && !policy.endpointId);
+        if (cancelled) return;
+        const rules = (target?.rules ?? {}) as Record<string, any>;
+        const authSetup = (rules.authSetup ?? {}) as Record<string, any>;
+        setPolicyId(target?.id);
+        setExistingRules(rules);
+        setEnabled(Boolean(authSetup.enabled));
+        setTokenJsonPath(String(authSetup.tokenJsonPath ?? 'data.accessToken'));
+        setTargetHeader(String(authSetup.targetHeader ?? 'Authorization'));
+        setPrefix(String(authSetup.prefix ?? 'Bearer '));
+        setTokenTtlSeconds(Number(authSetup.tokenTtlSeconds ?? 900));
+        setRefreshSkewSeconds(Number(authSetup.refreshSkewSeconds ?? 120));
+        const savedCurl = String(authSetup.curlRaw ?? '');
+        setRawRequest(savedCurl);
+        if (savedCurl) {
+          const extracted = parseAuthSetupRequest(savedCurl);
+          setMethod(extracted.method);
+          setLoginUrl(extracted.url);
+          setHeadersJson(JSON.stringify(extracted.headers, null, 2));
+          setPayloadJson(formatPayloadForEditor(extracted.body));
+        }
+      } catch (caught) {
+        onError(caught);
+      }
+    }
+    void loadAuthSetup();
+    return () => {
+      cancelled = true;
+    };
+  }, [project.id, onError]);
+
+  function extractRequest() {
+    try {
+      const extracted = parseAuthSetupRequest(rawRequest);
+      if (!extracted.url) {
+        setLocalMessage('No login URL was found in the pasted request.');
+        return;
+      }
+      setMethod(extracted.method);
+      setLoginUrl(extracted.url);
+      setHeadersJson(JSON.stringify(extracted.headers, null, 2));
+      setPayloadJson(formatPayloadForEditor(extracted.body));
+      setEnabled(true);
+      setLocalMessage('Login request extracted.');
+    } catch (caught) {
+      setLocalMessage(caught instanceof Error ? caught.message : 'Could not extract the login request.');
+      onError(caught);
+    }
+  }
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    setSaving(true);
+    setLocalMessage('');
+    try {
+      const headers = JSON.parse(headersJson || '{}') as Record<string, unknown>;
+      const payload = payloadJson.trim() ? JSON.parse(payloadJson) : undefined;
+      const curlRaw = buildAuthSetupCurl(method, loginUrl, headers, payload);
+      await upsertValidationPolicy({
+        id: policyId,
+        projectId: project.id,
+        name: `${project.name} policy`,
+        scope: 'project',
+        isActive: true,
+        rules: {
+          ...existingRules,
+          authSetup: {
+            enabled,
+            curlRaw: enabled ? curlRaw : undefined,
+            tokenJsonPath,
+            targetHeader,
+            prefix,
+            tokenTtlSeconds,
+            refreshSkewSeconds,
+          },
+          authSetupSource: {
+            configuredAt: new Date().toISOString(),
+            configuredFrom: rawRequest.trim() ? 'postman_or_curl' : 'manual_fields',
+          },
+        },
+      });
+      onSaved();
+    } catch (caught) {
+      setLocalMessage(caught instanceof Error ? caught.message : 'Could not save project auth setup.');
+      onError(caught);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <ModalShell title="Project auth setup" onClose={onClose}>
+      <form className="space-y-4" onSubmit={submit}>
+        <label className="flex items-center gap-2 rounded-md border border-border px-3 py-2 text-sm">
+          <input type="checkbox" checked={enabled} onChange={(event) => setEnabled(event.target.checked)} />
+          Use this login/session setup for protected requests in this project
+        </label>
+
+        <section className="rounded-md border border-border bg-surface p-3">
+          <div className="mb-3 flex items-center justify-between gap-3">
+            <h3 className="text-sm font-semibold">Extract from Postman or cURL</h3>
+            <Button type="button" variant="secondary" onClick={extractRequest} disabled={!rawRequest.trim()}>
+              <Wand2 size={16} />
+              Extract
+            </Button>
+          </div>
+          <Textarea
+            value={rawRequest}
+            onChange={(event) => setRawRequest(event.target.value)}
+            placeholder="Paste the Postman request or cURL for the project login endpoint"
+          />
+        </section>
+
+        <section className="rounded-md border border-border bg-surface p-3">
+          <h3 className="mb-3 text-sm font-semibold">Login request</h3>
+          <div className="grid gap-3 sm:grid-cols-[140px_1fr]">
+            <Select value={method} onChange={(event) => setMethod(event.target.value)}>
+              <option value="POST">POST</option>
+              <option value="GET">GET</option>
+              <option value="PUT">PUT</option>
+              <option value="PATCH">PATCH</option>
+            </Select>
+            <Input value={loginUrl} onChange={(event) => setLoginUrl(event.target.value)} placeholder="Login endpoint URL" required={enabled} />
+          </div>
+          <label className="mt-3 block text-sm">
+            <span className="mb-1 block text-xs text-muted">Headers JSON</span>
+            <Textarea value={headersJson} onChange={(event) => setHeadersJson(event.target.value)} />
+          </label>
+          <label className="mt-3 block text-sm">
+            <span className="mb-1 block text-xs text-muted">Payload JSON</span>
+            <Textarea value={payloadJson} onChange={(event) => setPayloadJson(event.target.value)} />
+          </label>
+        </section>
+
+        <section className="rounded-md border border-border bg-surface p-3">
+          <h3 className="mb-3 text-sm font-semibold">Token storage</h3>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="text-sm">
+              <span className="mb-1 block text-xs text-muted">Token JSON path</span>
+              <Input value={tokenJsonPath} onChange={(event) => setTokenJsonPath(event.target.value)} placeholder="data.accessToken" />
+            </label>
+            <label className="text-sm">
+              <span className="mb-1 block text-xs text-muted">Target header</span>
+              <Input value={targetHeader} onChange={(event) => setTargetHeader(event.target.value)} placeholder="Authorization" />
+            </label>
+            <label className="text-sm">
+              <span className="mb-1 block text-xs text-muted">Header prefix</span>
+              <Input value={prefix} onChange={(event) => setPrefix(event.target.value)} placeholder="Bearer " />
+            </label>
+            <label className="text-sm">
+              <span className="mb-1 block text-xs text-muted">Opaque token TTL seconds</span>
+              <Input
+                type="number"
+                value={tokenTtlSeconds}
+                onChange={(event) => setTokenTtlSeconds(Number(event.target.value))}
+                placeholder="900"
+              />
+            </label>
+            <label className="text-sm">
+              <span className="mb-1 block text-xs text-muted">Refresh before expiry seconds</span>
+              <Input
+                type="number"
+                value={refreshSkewSeconds}
+                onChange={(event) => setRefreshSkewSeconds(Number(event.target.value))}
+                placeholder="120"
+              />
+            </label>
+          </div>
+        </section>
+
+        {localMessage && <p className="rounded-md border border-border bg-white px-3 py-2 text-sm">{localMessage}</p>}
+        <div className="flex justify-end gap-2">
+          <Button type="button" variant="secondary" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button disabled={saving || (enabled && !loginUrl.trim())}>
+            <Shield size={16} />
+            {saving ? 'Saving...' : 'Save auth setup'}
+          </Button>
+        </div>
+      </form>
+    </ModalShell>
+  );
+}
+
 function PolicyEditorModal({
   project,
   endpoint,
@@ -990,6 +1296,7 @@ function PolicyEditorModal({
 }) {
   const [scope, setScope] = useState<'project' | 'endpoint'>(endpoint ? 'endpoint' : 'project');
   const [policyId, setPolicyId] = useState<string | undefined>();
+  const [existingPolicyRules, setExistingPolicyRules] = useState<Record<string, unknown>>({});
   const [successStatuses, setSuccessStatuses] = useState('200,201,202,204');
   const [authStatuses, setAuthStatuses] = useState('401');
   const [authorizationStatuses, setAuthorizationStatuses] = useState('403,404');
@@ -1003,11 +1310,6 @@ function PolicyEditorModal({
   const [rateLimitBurstSize, setRateLimitBurstSize] = useState(3);
   const [allowedDomains, setAllowedDomains] = useState('');
   const [destructiveAllowed, setDestructiveAllowed] = useState(false);
-  const [authSetupEnabled, setAuthSetupEnabled] = useState(false);
-  const [authSetupCurl, setAuthSetupCurl] = useState('');
-  const [authTokenPath, setAuthTokenPath] = useState('auth');
-  const [authTargetHeader, setAuthTargetHeader] = useState('Authorization');
-  const [authPrefix, setAuthPrefix] = useState('Bearer ');
   const [headerRecoveryHints, setHeaderRecoveryHints] = useState(
     JSON.stringify(
       [
@@ -1027,6 +1329,19 @@ function PolicyEditorModal({
   const [businessWarnings, setBusinessWarnings] = useState<string[]>([]);
   const [businessAiStatus, setBusinessAiStatus] = useState<string>('');
   const [translatingBusinessRules, setTranslatingBusinessRules] = useState(false);
+  const [apiContractText, setApiContractText] = useState('');
+  const [apiContractWarnings, setApiContractWarnings] = useState<string[]>([]);
+  const [apiContractStatus, setApiContractStatus] = useState('');
+  const [apiContractSummary, setApiContractSummary] = useState<{
+    parsedAt?: string;
+    requiredHeaders: number;
+    requiredQueryParams: number;
+    requiredBodyFields: number;
+    businessRules: number;
+    nullableFields: number;
+    nonNullableFields: number;
+  } | null>(null);
+  const [translatingApiContract, setTranslatingApiContract] = useState(false);
   const [requiredRequestHeaders, setRequiredRequestHeaders] = useState('');
   const [requiredQueryParams, setRequiredQueryParams] = useState('');
   const [requiredBodyFields, setRequiredBodyFields] = useState('');
@@ -1069,9 +1384,37 @@ function PolicyEditorModal({
         const target = policies.find((policy) =>
           scope === 'endpoint' && endpoint ? policy.endpointId === endpoint.id : policy.scope === 'project' && !policy.endpointId,
         );
-        if (!target) return;
+        if (!target) {
+          setPolicyId(undefined);
+          setExistingPolicyRules({});
+          setApiContractText('');
+          setApiContractWarnings([]);
+          setApiContractStatus('');
+          setApiContractSummary(null);
+          return;
+        }
         setPolicyId(target.id);
         const rules = target.rules as Record<string, any>;
+        setExistingPolicyRules(rules);
+        const apiContract = (rules.apiContract ?? {}) as Record<string, any>;
+        const savedContractText = typeof apiContract.rawText === 'string' ? apiContract.rawText : '';
+        setApiContractText(savedContractText);
+        setApiContractWarnings(Array.isArray(apiContract.warnings) ? apiContract.warnings.filter((entry: unknown) => typeof entry === 'string') : []);
+        const savedSummary = apiContract.summary && typeof apiContract.summary === 'object' ? (apiContract.summary as Record<string, any>) : null;
+        setApiContractSummary(
+          savedSummary
+            ? {
+                parsedAt: typeof savedSummary.parsedAt === 'string' ? savedSummary.parsedAt : undefined,
+                requiredHeaders: Number(savedSummary.requiredHeaders ?? 0),
+                requiredQueryParams: Number(savedSummary.requiredQueryParams ?? 0),
+                requiredBodyFields: Number(savedSummary.requiredBodyFields ?? 0),
+                businessRules: Number(savedSummary.businessRules ?? 0),
+                nullableFields: Number(savedSummary.nullableFields ?? 0),
+                nonNullableFields: Number(savedSummary.nonNullableFields ?? 0),
+              }
+            : null,
+        );
+        setApiContractStatus(savedContractText ? 'Contract saved in this policy.' : '');
         setSuccessStatuses((rules.expectedSuccessStatuses ?? [200, 201, 202, 204]).join(','));
         setAuthStatuses((rules.expectedAuthFailureStatuses ?? [401]).join(','));
         setAuthorizationStatuses((rules.expectedAuthorizationFailureStatuses ?? [403, 404]).join(','));
@@ -1086,12 +1429,6 @@ function PolicyEditorModal({
         setRateLimitBurstSize(Number(rules.rateLimitBurstSize ?? 3));
         setAllowedDomains((rules.allowedDomains ?? []).join(','));
         setDestructiveAllowed(Boolean(rules.destructiveMethodsAllowed));
-        const authSetup = (rules.authSetup ?? {}) as Record<string, any>;
-        setAuthSetupEnabled(Boolean(authSetup.enabled));
-        setAuthSetupCurl(String(authSetup.curlRaw ?? ''));
-        setAuthTokenPath(String(authSetup.tokenJsonPath ?? 'auth'));
-        setAuthTargetHeader(String(authSetup.targetHeader ?? 'Authorization'));
-        setAuthPrefix(String(authSetup.prefix ?? 'Bearer '));
         setHeaderRecoveryHints(JSON.stringify(rules.headerRecoveryHints ?? [], null, 2));
         const testData = (rules.realisticTestData ?? {}) as Record<string, any>;
         setAlternateTestData(JSON.stringify(testData.alternateValues ?? {}, null, 2));
@@ -1179,6 +1516,79 @@ function PolicyEditorModal({
     }
   }
 
+  async function translateContract() {
+    if (!endpoint || !apiContractText.trim()) return;
+    setTranslatingApiContract(true);
+    setApiContractWarnings([]);
+    setApiContractStatus('');
+    try {
+      const translated = await translateApiContract(endpoint.id, apiContractText);
+      const policy = translated.policy as Record<string, any>;
+      if (Array.isArray(policy.expectedSuccessStatuses)) setSuccessStatuses(policy.expectedSuccessStatuses.join(','));
+      if (Array.isArray(policy.expectedAuthFailureStatuses)) setAuthStatuses(policy.expectedAuthFailureStatuses.join(','));
+      if (Array.isArray(policy.expectedAuthorizationFailureStatuses)) {
+        setAuthorizationStatuses(policy.expectedAuthorizationFailureStatuses.join(','));
+      }
+      if (Array.isArray(policy.expectedValidationFailureStatuses)) setValidationStatuses(policy.expectedValidationFailureStatuses.join(','));
+      if (Number.isInteger(policy.maxRequestsPerRun)) setMaxRequests(Number(policy.maxRequestsPerRun));
+
+      const requestSchema = (policy.requestSchema ?? {}) as Record<string, any>;
+      const requestRequiredFields = Array.isArray(requestSchema.requiredFields) ? requestSchema.requiredFields : [];
+      setRequiredRequestHeaders(
+        requestRequiredFields
+          .filter((field: Record<string, any>) => field.location === 'header')
+          .map((field: Record<string, any>) => field.name)
+          .join(','),
+      );
+      setRequiredQueryParams(
+        requestRequiredFields
+          .filter((field: Record<string, any>) => field.location === 'query')
+          .map((field: Record<string, any>) => field.name)
+          .join(','),
+      );
+      setRequiredBodyFields(
+        requestRequiredFields
+          .filter((field: Record<string, any>) => field.location === 'body')
+          .map((field: Record<string, any>) => field.name)
+          .join(','),
+      );
+      if (requestSchema.bodyContract) setRequestBodyContract(JSON.stringify(requestSchema.bodyContract, null, 2));
+
+      const responseSchema = (policy.responseSchema ?? {}) as Record<string, any>;
+      if (Array.isArray(responseSchema.nullableFields)) setNullableFields(responseSchema.nullableFields.join(','));
+      if (Array.isArray(responseSchema.nonNullableFields)) setNonNullableFields(responseSchema.nonNullableFields.join(','));
+      if (responseSchema.contract) setResponseContract(JSON.stringify(responseSchema.contract, null, 2));
+
+      if (Array.isArray(policy.businessRules)) {
+        setBusinessRules(JSON.stringify(policy.businessRules, null, 2));
+      }
+      setApiContractWarnings(translated.warnings ?? []);
+      const nextSummary = buildApiContractSummary(policy, translated.warnings ?? []);
+      setApiContractSummary(nextSummary);
+      const sourceLabel =
+        translated.source === 'ai'
+          ? 'AI parsed the API contract'
+          : translated.source === 'hybrid'
+            ? 'API contract parsed with AI and deterministic rules'
+            : translated.source === 'rule_engine'
+              ? 'API contract parsed with deterministic rules'
+              : 'API contract translation unavailable';
+      setApiContractStatus(
+        `${sourceLabel}${translated.ai?.model ? ` using ${translated.ai.model}` : ''}${
+          translated.ai?.lastError ? `; last issue: ${translated.ai.lastError}` : ''
+        }. Review and save the policy before running validation.`,
+      );
+    } catch (caught) {
+      const message = caught instanceof Error ? caught.message : 'Could not parse API contract.';
+      setLocalMessage(message);
+      setApiContractWarnings([message]);
+      setApiContractStatus('API contract translation did not complete.');
+      onError(caught);
+    } finally {
+      setTranslatingApiContract(false);
+    }
+  }
+
   async function submit(event: FormEvent) {
     event.preventDefault();
     setSaving(true);
@@ -1190,12 +1600,34 @@ function PolicyEditorModal({
       const parsedRequestBodyContract = JSON.parse(requestBodyContract || '{}') as Record<string, unknown>;
       const parsedResponseContract = JSON.parse(responseContract || '{}') as Record<string, unknown>;
       const parsedBusinessRules = JSON.parse(businessRules || '[]') as unknown[];
+      const parsedNullableFields = splitList(nullableFields);
+      const parsedNonNullableFields = splitList(nonNullableFields);
       const requiredFields = [
         ...splitList(requiredRequestHeaders).map((name) => ({ name, location: 'header' })),
         ...splitList(requiredQueryParams).map((name) => ({ name, location: 'query' })),
         ...splitList(requiredBodyFields).map((name) => ({ name, location: 'body' })),
       ];
+      const contractSummary =
+        apiContractText.trim().length > 0
+          ? apiContractSummary ?? {
+              parsedAt: new Date().toISOString(),
+              requiredHeaders: requiredFields.filter((field) => field.location === 'header').length,
+              requiredQueryParams: requiredFields.filter((field) => field.location === 'query').length,
+              requiredBodyFields: requiredFields.filter((field) => field.location === 'body').length,
+              businessRules: parsedBusinessRules.length,
+              nullableFields: parsedNullableFields.length,
+              nonNullableFields: parsedNonNullableFields.length,
+            }
+          : null;
+      const preservedProjectAuth =
+        scope === 'project'
+          ? {
+              ...(existingPolicyRules.authSetup ? { authSetup: existingPolicyRules.authSetup } : {}),
+              ...(existingPolicyRules.authSetupSource ? { authSetupSource: existingPolicyRules.authSetupSource } : {}),
+            }
+          : {};
       const rules = {
+        ...preservedProjectAuth,
         expectedSuccessStatuses: parseStatusList(successStatuses),
         expectedAuthFailureStatuses: parseStatusList(authStatuses),
         expectedAuthorizationFailureStatuses: parseStatusList(authorizationStatuses),
@@ -1213,18 +1645,18 @@ function PolicyEditorModal({
         rateLimitBurstSize,
         allowedDomains: splitList(allowedDomains),
         destructiveMethodsAllowed: destructiveAllowed,
-        authSetup: {
-          enabled: authSetupEnabled,
-          curlRaw: authSetupEnabled ? authSetupCurl : undefined,
-          tokenJsonPath: authTokenPath,
-          targetHeader: authTargetHeader,
-          prefix: authPrefix,
-        },
         realisticTestData: {
           alternateValues: parsedAlternateTestData,
         },
         headerRecoveryHints: parsedHeaderRecoveryHints,
         businessRules: parsedBusinessRules,
+        apiContract: contractSummary
+          ? {
+              rawText: apiContractText,
+              summary: contractSummary,
+              warnings: apiContractWarnings,
+            }
+          : undefined,
         requestSchema: {
           enabled: true,
           mode: 'contractAware',
@@ -1236,8 +1668,8 @@ function PolicyEditorModal({
           mode: 'contractAware',
           flagNullOnlyWhen: 'fieldIsRequiredAndNonNullable',
           contract: parsedResponseContract,
-          nullableFields: splitList(nullableFields),
-          nonNullableFields: splitList(nonNullableFields),
+          nullableFields: parsedNullableFields,
+          nonNullableFields: parsedNonNullableFields,
           conditionalNullableFields,
           severity: {
             nullableAllowed: 'suppress',
@@ -1336,46 +1768,6 @@ function PolicyEditorModal({
         </label>
 
         <section className="rounded-md border border-border bg-surface p-3">
-          <div className="mb-3 flex items-center justify-between gap-3">
-            <div>
-              <h3 className="text-sm font-semibold">Auth/session setup</h3>
-              <p className="text-xs text-muted">Optional setup request used only for protected endpoints that need fresh tokens.</p>
-            </div>
-            <label className="flex items-center gap-2 text-sm">
-              <input type="checkbox" checked={authSetupEnabled} onChange={(event) => setAuthSetupEnabled(event.target.checked)} />
-              Enabled
-            </label>
-          </div>
-          <div className="grid gap-3 sm:grid-cols-2">
-            <Input
-              value={authTokenPath}
-              onChange={(event) => setAuthTokenPath(event.target.value)}
-              placeholder="Token JSON path, e.g. data.accessToken"
-              disabled={!authSetupEnabled}
-            />
-            <Input
-              value={authTargetHeader}
-              onChange={(event) => setAuthTargetHeader(event.target.value)}
-              placeholder="Target header"
-              disabled={!authSetupEnabled}
-            />
-            <Input
-              value={authPrefix}
-              onChange={(event) => setAuthPrefix(event.target.value)}
-              placeholder="Header prefix"
-              disabled={!authSetupEnabled}
-            />
-          </div>
-          <Textarea
-            className="mt-3"
-            value={authSetupCurl}
-            onChange={(event) => setAuthSetupCurl(event.target.value)}
-            placeholder="Paste login/session setup cURL if this endpoint needs fresh auth"
-            disabled={!authSetupEnabled}
-          />
-        </section>
-
-        <section className="rounded-md border border-border bg-surface p-3">
           <h3 className="text-sm font-semibold">Test data and recovery</h3>
           <p className="mb-3 text-xs text-muted">Use policy data instead of hardcoded endpoint assumptions.</p>
           <label className="mb-3 block text-sm">
@@ -1438,6 +1830,67 @@ function PolicyEditorModal({
 
         <section className="rounded-md border border-border bg-surface p-3">
           <div className="mb-3">
+            <h3 className="text-sm font-semibold">Plain-text API contract</h3>
+            <p className="text-xs text-muted">
+              Paste endpoint documentation here. APIGenie converts documented statuses, required inputs, enum/bounds rules, and pagination expectations into policy fields.
+            </p>
+          </div>
+          <label className="block text-sm">
+            <span className="mb-1 block text-xs text-muted">Contract text</span>
+            <Textarea
+              value={apiContractText}
+              onChange={(event) => setApiContractText(event.target.value)}
+              placeholder="Headers, query parameters, response statuses, and response body examples"
+            />
+          </label>
+          <div className="mt-3 flex justify-end">
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={translateContract}
+              disabled={!endpoint || translatingApiContract || !apiContractText.trim()}
+            >
+              <Wand2 size={16} />
+              {translatingApiContract ? 'Parsing...' : 'Parse contract'}
+            </Button>
+          </div>
+          {apiContractWarnings.length > 0 && (
+            <div className="mt-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+              <p className="font-medium">Review warnings</p>
+              <ul className="mt-1 list-disc space-y-1 pl-5">
+                {apiContractWarnings.map((warning, index) => (
+                  <li key={`${warning}-${index}`}>{warning}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {apiContractStatus && (
+            <p className="mt-3 rounded-md border border-border bg-white px-3 py-2 text-sm text-muted">{apiContractStatus}</p>
+          )}
+          {apiContractSummary && (
+            <div className="mt-3 rounded-md border border-teal-200 bg-teal-50 px-3 py-2 text-sm text-teal-950">
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                <span className="font-medium">Contract saved</span>
+                {apiContractSummary.parsedAt && (
+                  <span className="text-xs text-teal-800">
+                    Parsed {new Date(apiContractSummary.parsedAt).toLocaleString()}
+                  </span>
+                )}
+              </div>
+              <dl className="grid gap-2 sm:grid-cols-3">
+                <DetailItem label="Required headers" value={apiContractSummary.requiredHeaders} />
+                <DetailItem label="Required query params" value={apiContractSummary.requiredQueryParams} />
+                <DetailItem label="Required body fields" value={apiContractSummary.requiredBodyFields} />
+                <DetailItem label="Business rules" value={apiContractSummary.businessRules} />
+                <DetailItem label="Nullable fields" value={apiContractSummary.nullableFields} />
+                <DetailItem label="Non-null fields" value={apiContractSummary.nonNullableFields} />
+              </dl>
+            </div>
+          )}
+        </section>
+
+        <section className="rounded-md border border-border bg-surface p-3">
+          <div className="mb-3">
             <h3 className="text-sm font-semibold">Request contract</h3>
             <p className="text-xs text-muted">
               Required input checks use these contract fields first. Observed request fields are used only when no required request contract is configured.
@@ -1496,8 +1949,8 @@ function PolicyEditorModal({
             <p className="font-medium">{readiness.method} {readiness.url}</p>
             <p className="text-muted">{readiness.endpointProfile ?? readiness.endpointType}</p>
             <ul className="mt-2 space-y-1">
-              {readiness.checks.map((check) => (
-                <li key={check.name}>{check.name}: {check.status} - {check.message}</li>
+              {readiness.checks.map((check, index) => (
+                <li key={`${check.name}-${check.status}-${index}`}>{check.name}: {check.status} - {check.message}</li>
               ))}
             </ul>
           </div>
@@ -1525,11 +1978,76 @@ function parseStatusList(value: string): number[] {
     .filter((status) => Number.isInteger(status) && status >= 100 && status <= 599);
 }
 
+function buildApiContractSummary(policy: Record<string, any>, warnings: string[]) {
+  const requestSchema = (policy.requestSchema ?? {}) as Record<string, any>;
+  const requiredFields = Array.isArray(requestSchema.requiredFields) ? requestSchema.requiredFields : [];
+  const responseSchema = (policy.responseSchema ?? {}) as Record<string, any>;
+  return {
+    parsedAt: new Date().toISOString(),
+    requiredHeaders: requiredFields.filter((field: Record<string, any>) => field.location === 'header').length,
+    requiredQueryParams: requiredFields.filter((field: Record<string, any>) => field.location === 'query').length,
+    requiredBodyFields: requiredFields.filter((field: Record<string, any>) => field.location === 'body').length,
+    businessRules: Array.isArray(policy.businessRules) ? policy.businessRules.length : 0,
+    nullableFields: Array.isArray(responseSchema.nullableFields) ? responseSchema.nullableFields.length : 0,
+    nonNullableFields: Array.isArray(responseSchema.nonNullableFields) ? responseSchema.nonNullableFields.length : 0,
+    warnings: warnings.length,
+  };
+}
+
 function splitList(value: string): string[] {
   return value
     .split(/[,\n]/)
     .map((entry) => entry.trim())
     .filter(Boolean);
+}
+
+function parseAuthSetupRequest(raw: string): { method: string; url: string; headers: Record<string, string>; body?: unknown } {
+  const text = raw.trim();
+  const headers: Record<string, string> = {};
+  for (const match of text.matchAll(/(?:--header|-H)\s+(["'])(.*?)\1/gi)) {
+    const headerLine = match[2];
+    const separatorIndex = headerLine.indexOf(':');
+    if (separatorIndex < 1) continue;
+    headers[headerLine.slice(0, separatorIndex).trim()] = headerLine.slice(separatorIndex + 1).trim();
+  }
+
+  const postmanMatch = text.match(/postman\s+request(?:\s+([A-Z]+))?\s+(["'])(https?:\/\/.*?)\2/i);
+  const curlMethodMatch = text.match(/(?:^|\s)-X\s+(["']?)([A-Z]+)\1/i);
+  const urlMatch = postmanMatch ?? text.match(/(["'])(https?:\/\/.*?)\1/i);
+  const bodyMatch = text.match(/--(?:body|data|data-raw)\s+(["'])([\s\S]*?)\1/i);
+  const bodyText = bodyMatch?.[2]?.trim();
+  return {
+    method: (postmanMatch?.[1] ?? curlMethodMatch?.[2] ?? (bodyText ? 'POST' : 'GET')).toUpperCase(),
+    url: postmanMatch?.[3] ?? urlMatch?.[2] ?? '',
+    headers,
+    body: bodyText ? parseJsonLenient(bodyText) : undefined,
+  };
+}
+
+function parseJsonLenient(value: string): unknown {
+  try {
+    return JSON.parse(value);
+  } catch {
+    return value;
+  }
+}
+
+function formatPayloadForEditor(value: unknown): string {
+  if (value === undefined) return JSON.stringify({}, null, 2);
+  return typeof value === 'string' ? value : JSON.stringify(value, null, 2);
+}
+
+function buildAuthSetupCurl(method: string, url: string, headers: Record<string, unknown>, payload: unknown): string {
+  const headerParts = Object.entries(headers)
+    .filter(([name]) => name.trim())
+    .map(([name, value]) => `-H '${escapeSingleQuoted(`${name}: ${String(value ?? '')}`)}'`);
+  const payloadText = payload === undefined ? '' : typeof payload === 'string' ? payload : JSON.stringify(payload);
+  const bodyPart = payloadText ? ` --data-raw '${escapeSingleQuoted(payloadText)}'` : '';
+  return `curl -X ${method.toUpperCase()} '${escapeSingleQuoted(url)}' ${headerParts.join(' ')}${bodyPart}`.trim();
+}
+
+function escapeSingleQuoted(value: string): string {
+  return value.replace(/'/g, "'\\''");
 }
 
 function DeleteProjectModal({
@@ -1698,7 +2216,7 @@ function ResultsPanel({ testRun }: { testRun: TestRun | null }) {
 
       <div className="grid gap-5 xl:grid-cols-2">
         <FindingsList findings={testRun?.findings ?? []} />
-        <ResultsTable results={testRun?.results ?? []} />
+        <ResultsTable results={testRun?.results ?? []} findings={testRun?.findings ?? []} />
       </div>
       {testRun && <CoverageSummaryPanel coverage={coverageFromRun(testRun)} />}
     </section>
@@ -1940,8 +2458,9 @@ function DetailItem({ label, value }: { label: string; value: string | number })
   );
 }
 
-function ResultsTable({ results }: { results: TestRun['results'] }) {
+function ResultsTable({ results, findings }: { results: TestRun['results']; findings: Finding[] }) {
   const [openId, setOpenId] = useState<string | null>(null);
+  const findingsByScenario = useMemo(() => groupFindingsByScenario(findings), [findings]);
   const functionalTypes = new Set([
     'baseline',
     'input_validation',
@@ -2005,13 +2524,15 @@ function ResultsTable({ results }: { results: TestRun['results'] }) {
               <thead className="bg-white text-xs uppercase text-muted">
                 <tr>
                   <th className="px-3 py-2">Scenario</th>
-                  <th className="w-24 px-3 py-2">Status</th>
-                  <th className="w-24 px-3 py-2">Code</th>
+                  <th className="w-32 px-3 py-2">Status</th>
+                  <th className="w-16 px-3 py-2">Code</th>
                 </tr>
               </thead>
               <tbody>
                 {group.results.map((result) => {
                   const isOpen = openId === result.id;
+                  const linkedFindings = uniqueFindings(findingsByScenario.get(normalizeScenario(result.scenario)) ?? []);
+                  const displayStatus = displayStatusForResult(result.status, linkedFindings);
                   return (
                     <Fragment key={result.id}>
                       <tr className="border-t border-border">
@@ -2031,15 +2552,15 @@ function ResultsTable({ results }: { results: TestRun['results'] }) {
                             />
                           </button>
                         </td>
-                        <td className="px-3 py-2">
-                          <StatusBadge value={result.status} />
+                        <td className="px-3 py-2 align-top">
+                          <StatusBadge value={displayStatus} />
                         </td>
-                        <td className="px-3 py-2">{result.responseCode ?? '-'}</td>
+                        <td className="px-3 py-2 align-top">{result.responseCode ?? '-'}</td>
                       </tr>
                       {isOpen && (
                         <tr className="border-t border-border bg-white">
                           <td className="px-3 py-3" colSpan={3}>
-                            <TestResultDetails result={result} />
+                            <TestResultDetails result={result} displayStatus={displayStatus} linkedFindings={linkedFindings} />
                           </td>
                         </tr>
                       )}
@@ -2063,7 +2584,50 @@ function ResultsTable({ results }: { results: TestRun['results'] }) {
   );
 }
 
-function TestResultDetails({ result }: { result: TestRun['results'][number] }) {
+function groupFindingsByScenario(findings: Finding[]): Map<string, Finding[]> {
+  const groups = new Map<string, Finding[]>();
+  for (const finding of findings) {
+    const scenarios = [
+      finding.details?.evidence?.testScenario,
+      finding.scenario,
+      ...((finding as Finding & { relatedScenarios?: string[] }).relatedScenarios ?? []),
+    ].filter((scenario): scenario is string => Boolean(scenario));
+    for (const scenario of scenarios) {
+      const key = normalizeScenario(scenario);
+      groups.set(key, [...(groups.get(key) ?? []), finding]);
+    }
+  }
+  return groups;
+}
+
+function uniqueFindings(findings: Finding[]): Finding[] {
+  const seen = new Set<string>();
+  return findings.filter((finding) => {
+    const key = finding.id;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+function normalizeScenario(value: string): string {
+  return value.trim().toLowerCase();
+}
+
+function displayStatusForResult(status: string, linkedFindings: Finding[]): string {
+  if (status === 'passed' && linkedFindings.length > 0) return 'completed_with_finding';
+  return status;
+}
+
+function TestResultDetails({
+  result,
+  displayStatus,
+  linkedFindings,
+}: {
+  result: TestRun['results'][number];
+  displayStatus: string;
+  linkedFindings: Finding[];
+}) {
   const request = result.requestSnapshot as Record<string, unknown> | null | undefined;
   const response = result.responseSnapshot as Record<string, unknown> | null | undefined;
 
@@ -2073,12 +2637,25 @@ function TestResultDetails({ result }: { result: TestRun['results'][number] }) {
         <dl className="grid gap-2 sm:grid-cols-2">
           <DetailItem label="Test type" value={result.testType} />
           <DetailItem label="Scenario" value={result.scenario} />
-          <DetailItem label="Status" value={result.status} />
+          <DetailItem label="Status" value={displayStatus} />
           <DetailItem label="Response code" value={result.responseCode ?? 'N/A'} />
           <DetailItem label="Response time" value={result.responseTime ? `${result.responseTime}ms` : 'N/A'} />
           <DetailItem label="Evidence" value={result.evidence ?? 'N/A'} />
         </dl>
       </DetailBlock>
+
+      {linkedFindings.length > 0 && (
+        <DetailBlock title="Linked findings">
+          <ul className="list-disc space-y-1 pl-5">
+            {linkedFindings.map((finding, index) => (
+              <li key={`${finding.id}-${index}`}>
+                <span className="font-medium">{finding.details?.title ?? finding.issue}</span>
+                <span className="text-muted"> - {finding.details?.severity ?? finding.severity}</span>
+              </li>
+            ))}
+          </ul>
+        </DetailBlock>
+      )}
 
       {request && (
         <DetailBlock title="Request snapshot">

@@ -206,6 +206,111 @@ export class AiService {
     }
   }
 
+  async translateApiContract(input: unknown): Promise<Record<string, unknown> | null> {
+    if (!this.client) return null;
+    try {
+      return await this.createJsonResponse('apigenie_api_contract_policy', {
+        instructions:
+          'Convert sanitized plain-text API contract documentation into an APIGenie validation policy fragment. Do not include secrets. Do not invent required fields that are documented as optional. Only mark response fields non-nullable when the contract explicitly says required and non-nullable. Convert enum and min/max constraints into business validation rules. Return JSON only.',
+        input,
+        schema: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            expectedSuccessStatuses: { type: 'array', items: { type: 'number' } },
+            expectedAuthFailureStatuses: { type: 'array', items: { type: 'number' } },
+            expectedAuthorizationFailureStatuses: { type: 'array', items: { type: 'number' } },
+            expectedValidationFailureStatuses: { type: 'array', items: { type: 'number' } },
+            maxRequestsPerRun: { type: 'number' },
+            requiredFields: {
+              type: 'array',
+              items: {
+                type: 'object',
+                additionalProperties: false,
+                properties: {
+                  name: { type: 'string' },
+                  location: { type: 'string', enum: ['header', 'query', 'body'] },
+                },
+                required: ['name', 'location'],
+              },
+            },
+            nullableFields: { type: 'array', items: { type: 'string' } },
+            nonNullableFields: { type: 'array', items: { type: 'string' } },
+            businessRules: {
+              type: 'array',
+              items: {
+                type: 'object',
+                additionalProperties: false,
+                properties: {
+                  name: { type: 'string' },
+                  type: {
+                    type: 'string',
+                    enum: [
+                      'required_field',
+                      'negative_case',
+                      'numeric_boundary',
+                      'mass_assignment',
+                      'conditional_required',
+                      'response_assertion',
+                      'list_pagination',
+                      'no_nested_lists',
+                    ],
+                  },
+                  enabled: { type: 'boolean' },
+                  field: { type: ['string', 'null'] },
+                  fieldLocation: { type: ['string', 'null'], enum: ['header', 'query', 'body', 'response', 'any', null] },
+                  removeField: { type: ['string', 'null'] },
+                  removeFields: { type: 'array', items: { type: 'string' } },
+                  setFieldsJson: { type: ['string', 'null'] },
+                  addFieldsJson: { type: ['string', 'null'] },
+                  testValuesJson: { type: ['string', 'null'] },
+                  expectedStatuses: { type: 'array', items: { type: 'number' } },
+                  expectedBodyContainsAny: { type: 'array', items: { type: 'string' } },
+                  mustContainFields: { type: 'array', items: { type: 'string' } },
+                  mustNotContainFields: { type: 'array', items: { type: 'string' } },
+                  summary: { type: 'string' },
+                },
+                required: [
+                  'name',
+                  'type',
+                  'enabled',
+                  'field',
+                  'fieldLocation',
+                  'removeField',
+                  'removeFields',
+                  'setFieldsJson',
+                  'addFieldsJson',
+                  'testValuesJson',
+                  'expectedStatuses',
+                  'expectedBodyContainsAny',
+                  'mustContainFields',
+                  'mustNotContainFields',
+                  'summary',
+                ],
+              },
+            },
+            warnings: { type: 'array', items: { type: 'string' } },
+          },
+          required: [
+            'expectedSuccessStatuses',
+            'expectedAuthFailureStatuses',
+            'expectedAuthorizationFailureStatuses',
+            'expectedValidationFailureStatuses',
+            'maxRequestsPerRun',
+            'requiredFields',
+            'nullableFields',
+            'nonNullableFields',
+            'businessRules',
+            'warnings',
+          ],
+        },
+      });
+    } catch (caught) {
+      this.lastError = caught instanceof Error ? caught.message : 'OpenAI API contract translation failed';
+      return null;
+    }
+  }
+
   private async createJsonResponse(
     name: string,
     options: { instructions: string; input: unknown; schema: Record<string, unknown> },

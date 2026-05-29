@@ -174,6 +174,24 @@ export class BusinessRuleValidator implements Validator {
       ];
     }
 
+    if (rule.type === 'conditional_required') {
+      const setFields = rule.setFields && typeof rule.setFields === 'object' ? rule.setFields : {};
+      const removeFields =
+        Array.isArray(rule.removeFields) && rule.removeFields.length > 0
+          ? rule.removeFields
+          : rule.removeField
+            ? [rule.removeField]
+            : [];
+      let current: TestCase | null = base;
+      for (const [field, value] of Object.entries(setFields)) {
+        current = current ? this.setField(current, field, value, rule.fieldLocation, context) : null;
+      }
+      for (const field of removeFields) {
+        current = current ? this.removeField(current, field, rule.fieldLocation, context) : null;
+      }
+      return current ? [current] : [];
+    }
+
     const field = rule.field;
     const values = (rule.testValues ?? []).slice(0, 4);
     if (!field || values.length === 0) return [];
