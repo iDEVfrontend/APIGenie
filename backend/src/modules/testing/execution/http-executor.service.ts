@@ -39,7 +39,7 @@ export class HttpExecutorService {
         status: passed ? 'passed' : 'failed',
         responseCode: response.status,
         responseTime,
-        evidence: `Received ${response.status}; expected one of ${normalizedTestCase.expectedStatuses.join(', ')}${headerEvidence}`,
+        evidence: this.evidence(normalizedTestCase, response.status, headerEvidence),
         responseSnapshot: {
           headers: response.headers,
           body: response.data,
@@ -52,9 +52,64 @@ export class HttpExecutorService {
         testCase: normalizedTestCase,
         status: 'error',
         responseTime,
-        evidence: message,
+        evidence: this.errorEvidence(normalizedTestCase, message),
       };
     }
+  }
+
+  private evidence(testCase: TestCase, status: number, headerEvidence: string): string {
+    const expected = `expected one of ${testCase.expectedStatuses.join(', ')}`;
+    if (testCase.type === 'rate_limit') {
+      const sequence =
+        testCase.probeDetails?.sequence && testCase.probeDetails?.total
+          ? ` ${testCase.probeDetails.sequence}/${testCase.probeDetails.total}`
+          : '';
+      const signal =
+        status === 429
+          ? 'Visible throttling was observed for this burst sample.'
+          : 'This burst sample completed with a safe response; visible throttling is assessed across all burst samples.';
+      return `Rate-limit burst sample${sequence} received ${status}; ${expected}. ${signal}${headerEvidence}`;
+    }
+    if (testCase.type === 'performance_stability') {
+      const sequence =
+        testCase.probeDetails?.sequence && testCase.probeDetails?.total
+          ? ` ${testCase.probeDetails.sequence}/${testCase.probeDetails.total}`
+          : '';
+      return `Warm latency sample${sequence} received ${status}; ${expected}. Latency stability is assessed across warm samples.${headerEvidence}`;
+    }
+    if (testCase.type === 'performance_concurrency') {
+      const sequence =
+        testCase.probeDetails?.sequence && testCase.probeDetails?.total
+          ? ` ${testCase.probeDetails.sequence}/${testCase.probeDetails.total}`
+          : '';
+      return `Controlled concurrency sample${sequence} received ${status}; ${expected}. Concurrency stability is assessed across the batch.${headerEvidence}`;
+    }
+    return `Received ${status}; ${expected}${headerEvidence}`;
+  }
+
+  private errorEvidence(testCase: TestCase, message: string): string {
+    if (testCase.type === 'rate_limit') {
+      const sequence =
+        testCase.probeDetails?.sequence && testCase.probeDetails?.total
+          ? ` ${testCase.probeDetails.sequence}/${testCase.probeDetails.total}`
+          : '';
+      return `Rate-limit burst sample${sequence} did not receive an HTTP response: ${message}. This is treated as an inconclusive availability/performance signal, not proof that rate limiting failed.`;
+    }
+    if (testCase.type === 'performance_stability') {
+      const sequence =
+        testCase.probeDetails?.sequence && testCase.probeDetails?.total
+          ? ` ${testCase.probeDetails.sequence}/${testCase.probeDetails.total}`
+          : '';
+      return `Warm latency sample${sequence} did not receive an HTTP response: ${message}. This is treated as a performance/availability signal.`;
+    }
+    if (testCase.type === 'performance_concurrency') {
+      const sequence =
+        testCase.probeDetails?.sequence && testCase.probeDetails?.total
+          ? ` ${testCase.probeDetails.sequence}/${testCase.probeDetails.total}`
+          : '';
+      return `Controlled concurrency sample${sequence} did not receive an HTTP response: ${message}. This is treated as a concurrency stability signal.`;
+    }
+    return message;
   }
 
   private expectedHeadersPassed(

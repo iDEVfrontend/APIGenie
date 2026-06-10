@@ -8,14 +8,22 @@ export class PerformanceStabilityValidator implements Validator {
 
   generate(context: ValidationContext): TestCase[] {
     if (context.method !== 'GET') return [];
-    return Array.from({ length: 2 }).map((_, index) => ({
+    const total = Math.max(0, Math.floor(context.policy.performanceChecks?.warmProbeCount ?? 2));
+    return Array.from({ length: total }).map((_, index) => ({
       type: this.name,
-      scenario: `Warm response probe ${index + 1}`,
+      scenario: `Warm latency stability probe ${index + 1}/${total}`,
       method: context.method,
       url: context.url,
       headers: context.headers,
       body: context.body,
       expectedStatuses: context.policy.expectedSuccessStatuses,
+      probeDetails: {
+        objective: 'Compare warm response latency against the baseline and active performance budget.',
+        sequence: index + 1,
+        total,
+        intensity: 'Low-volume repeated GET request; this is not a rate-limit or abuse burst.',
+        expectedSignal: 'Responses should remain successful and within the configured latency variance threshold.',
+      },
     }));
   }
 

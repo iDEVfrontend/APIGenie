@@ -68,7 +68,12 @@ export type FindingDetails = {
   stepsToReproducePostman?: string[];
   expectedBehaviour?: string;
   recommendedFix?: string;
-  retestCriteria?: string;
+  decisionTrace?: {
+    whyFindingWasRaised?: string;
+    severityRationale?: string;
+    sourceRule?: string;
+    expectedStatusSource?: string;
+  };
   aiReview?: {
     confidence?: string;
     falsePositiveRisk?: string;
@@ -118,7 +123,7 @@ export type Report = {
   id: string;
   projectId: string;
   testRunId?: string | null;
-  format: string;
+  format: 'html' | 'pdf' | string;
   content: string;
   generatedAt: string;
 };

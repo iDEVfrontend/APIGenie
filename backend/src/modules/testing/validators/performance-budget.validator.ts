@@ -42,7 +42,9 @@ export class PerformanceBudgetValidator {
       });
     }
 
-    const timed = successful.filter((result) => ['baseline', 'performance_stability'].includes(result.testCase.type) && result.responseTime);
+    const timed = successful.filter(
+      (result) => ['baseline', 'performance_stability', 'performance_concurrency'].includes(result.testCase.type) && result.responseTime,
+    );
     if (timed.length >= 2) {
       const times = timed.map((result) => result.responseTime ?? 0).sort((a, b) => a - b);
       const p95 = times[Math.ceil(times.length * 0.95) - 1] ?? times[times.length - 1];

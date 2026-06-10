@@ -45,7 +45,8 @@ export class SafetyPolicyService {
       prompt_injection: 13,
       resource_consumption: 14,
       rate_limit: 15,
-      performance_stability: 16,
+      performance_concurrency: 16,
+      performance_stability: 17,
     };
     return priorities[type] ?? 99;
   }

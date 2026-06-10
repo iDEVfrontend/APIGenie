@@ -36,6 +36,7 @@ import { PromptInjectionValidator } from './validators/prompt-injection.validato
 import { BusinessRuleValidator } from './validators/business-rule.validator';
 import { PaginationValidator } from './validators/pagination.validator';
 import { PerformanceBudgetValidator } from './validators/performance-budget.validator';
+import { PerformanceConcurrencyValidator } from './validators/performance-concurrency.validator';
 
 @Module({
   imports: [AuthModule, EndpointsModule, AiModule],
@@ -71,6 +72,7 @@ import { PerformanceBudgetValidator } from './validators/performance-budget.vali
     BusinessRuleValidator,
     PaginationValidator,
     PerformanceBudgetValidator,
+    PerformanceConcurrencyValidator,
     InjectionValidator,
     DataProtectionValidator,
     JwtAuthGuard,

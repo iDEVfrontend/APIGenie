@@ -320,7 +320,7 @@ export function Dashboard({
           <ResultsPanel testRun={testRun} />
           <ReportsPanel
             project={selectedProject}
-            testRun={testRun}
+            endpoints={endpoints}
             reports={reports}
             onCreated={(report) => setReports((current) => [report, ...current])}
             onError={showError}
@@ -1308,6 +1308,9 @@ function PolicyEditorModal({
   const [maxResponseKb, setMaxResponseKb] = useState(512);
   const [maxVarianceMs, setMaxVarianceMs] = useState(1500);
   const [rateLimitBurstSize, setRateLimitBurstSize] = useState(3);
+  const [warmProbeCount, setWarmProbeCount] = useState(2);
+  const [concurrencyProbeCount, setConcurrencyProbeCount] = useState(2);
+  const [allowDisruptivePerformance, setAllowDisruptivePerformance] = useState(false);
   const [allowedDomains, setAllowedDomains] = useState('');
   const [destructiveAllowed, setDestructiveAllowed] = useState(false);
   const [headerRecoveryHints, setHeaderRecoveryHints] = useState(
@@ -1427,6 +1430,10 @@ function PolicyEditorModal({
         setMaxResponseKb(Number(budget.maxResponseKb ?? 512));
         setMaxVarianceMs(Number(budget.maxVarianceMs ?? 1500));
         setRateLimitBurstSize(Number(rules.rateLimitBurstSize ?? 3));
+        const performanceChecks = (rules.performanceChecks ?? {}) as Record<string, any>;
+        setWarmProbeCount(Number(performanceChecks.warmProbeCount ?? 2));
+        setConcurrencyProbeCount(Number(performanceChecks.concurrencyProbeCount ?? 2));
+        setAllowDisruptivePerformance(Boolean(performanceChecks.allowDisruptive));
         setAllowedDomains((rules.allowedDomains ?? []).join(','));
         setDestructiveAllowed(Boolean(rules.destructiveMethodsAllowed));
         setHeaderRecoveryHints(JSON.stringify(rules.headerRecoveryHints ?? [], null, 2));
@@ -1641,6 +1648,11 @@ function PolicyEditorModal({
           maxVarianceMs,
           regressionMultiplier: 2,
         },
+        performanceChecks: {
+          warmProbeCount,
+          concurrencyProbeCount,
+          allowDisruptive: allowDisruptivePerformance,
+        },
         maxRequestsPerRun: maxRequests,
         rateLimitBurstSize,
         allowedDomains: splitList(allowedDomains),
@@ -1752,6 +1764,26 @@ function PolicyEditorModal({
               value={rateLimitBurstSize}
               onChange={(event) => setRateLimitBurstSize(Number(event.target.value))}
             />
+          </label>
+          <label className="text-sm">
+            <span className="mb-1 block text-xs text-muted">Warm latency probes</span>
+            <Input type="number" value={warmProbeCount} onChange={(event) => setWarmProbeCount(Number(event.target.value))} />
+          </label>
+          <label className="text-sm">
+            <span className="mb-1 block text-xs text-muted">Concurrency probes</span>
+            <Input
+              type="number"
+              value={concurrencyProbeCount}
+              onChange={(event) => setConcurrencyProbeCount(Number(event.target.value))}
+            />
+          </label>
+          <label className="flex items-center gap-2 rounded-md border border-border px-3 py-2 text-sm">
+            <input
+              type="checkbox"
+              checked={allowDisruptivePerformance}
+              onChange={(event) => setAllowDisruptivePerformance(event.target.checked)}
+            />
+            Allow higher/disruptive performance probes
           </label>
           <label className="flex items-center gap-2 rounded-md border border-border px-3 py-2 text-sm">
             <input type="checkbox" checked={destructiveAllowed} onChange={(event) => setDestructiveAllowed(event.target.checked)} />
@@ -2110,26 +2142,36 @@ function ModalShell({ title, children, onClose }: { title: string; children: Rea
 
 function ReportsPanel({
   project,
-  testRun,
+  endpoints,
   reports,
   onCreated,
   onError,
 }: {
   project: Project | null;
-  testRun: TestRun | null;
+  endpoints: Endpoint[];
   reports: Report[];
   onCreated: (report: Report) => void;
   onError: (caught: unknown) => void;
 }) {
-  const [format, setFormat] = useState<'markdown' | 'html' | 'json'>('markdown');
+  const [format, setFormat] = useState<'html' | 'pdf'>('html');
+  const [excludedEndpointIds, setExcludedEndpointIds] = useState<string[]>([]);
   const [activeReport, setActiveReport] = useState<Report | null>(null);
   const [loading, setLoading] = useState(false);
 
+  useEffect(() => {
+    setActiveReport(null);
+    setExcludedEndpointIds([]);
+  }, [project?.id]);
+
+  useEffect(() => {
+    setExcludedEndpointIds((current) => current.filter((id) => endpoints.some((endpoint) => endpoint.id === id)));
+  }, [endpoints]);
+
   async function generate() {
-    if (!project || !testRun) return;
+    if (!project) return;
     setLoading(true);
     try {
-      const report = await createReport({ projectId: project.id, testRunId: testRun?.id, format });
+      const report = await createReport({ projectId: project.id, format, excludedEndpointIds });
       setActiveReport(report);
       onCreated(report);
     } catch (caught) {
@@ -2139,10 +2181,17 @@ function ReportsPanel({
     }
   }
 
+  function toggleEndpoint(endpointId: string) {
+    setExcludedEndpointIds((current) =>
+      current.includes(endpointId) ? current.filter((id) => id !== endpointId) : [...current, endpointId],
+    );
+  }
+
   function downloadReport(report: Report) {
-    const extension = report.format === 'json' ? 'json' : report.format === 'html' ? 'html' : 'md';
-    const mime = report.format === 'json' ? 'application/json' : report.format === 'html' ? 'text/html' : 'text/markdown';
-    const blob = new Blob([report.content], { type: mime });
+    const isPdf = report.format === 'pdf';
+    const extension = isPdf ? 'pdf' : 'html';
+    const mime = isPdf ? 'application/pdf' : 'text/html';
+    const blob = isPdf ? new Blob([base64ToArrayBuffer(report.content)], { type: mime }) : new Blob([report.content], { type: mime });
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement('a');
     anchor.href = url;
@@ -2155,27 +2204,59 @@ function ReportsPanel({
 
   return (
     <section className="rounded-lg border border-border bg-white p-4 shadow-soft">
-      <h2 className="mb-3 font-semibold">Reports</h2>
-      {!testRun && <p className="mb-3 text-sm text-muted">Run validation before generating a report.</p>}
-      <div className="mb-3 flex gap-2">
-        <Select value={format} onChange={(event) => setFormat(event.target.value as 'markdown' | 'html' | 'json')}>
-          <option value="markdown">Markdown</option>
+      <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 className="font-semibold">Project report</h2>
+          <p className="text-sm text-muted">Aggregates the latest validation result for each included request.</p>
+        </div>
+        <div className="flex gap-2">
+        <Select value={format} onChange={(event) => setFormat(event.target.value as 'html' | 'pdf')}>
           <option value="html">HTML</option>
-          <option value="json">JSON</option>
+          <option value="pdf">PDF</option>
         </Select>
-        <Button onClick={generate} disabled={!project || !testRun || loading}>
+        <Button onClick={generate} disabled={!project || loading}>
           <FileText size={16} />
           Generate
         </Button>
+        </div>
       </div>
+
+      {endpoints.length > 0 && (
+        <div className="mb-3 rounded-md border border-border bg-surface p-3">
+          <div className="mb-2 flex items-center justify-between gap-3">
+            <h3 className="text-sm font-semibold">Included requests</h3>
+            <span className="text-xs text-muted">{endpoints.length - excludedEndpointIds.length}/{endpoints.length} included</span>
+          </div>
+          <div className="grid gap-2 md:grid-cols-2">
+            {endpoints.map((endpoint) => {
+              const excluded = excludedEndpointIds.includes(endpoint.id);
+              return (
+                <label
+                  key={endpoint.id}
+                  className={`flex items-center gap-2 rounded-md border px-3 py-2 text-sm ${
+                    excluded ? 'border-red-200 bg-red-50 text-muted' : 'border-border bg-white'
+                  }`}
+                >
+                  <input type="checkbox" checked={!excluded} onChange={() => toggleEndpoint(endpoint.id)} />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate font-medium">{endpoint.name || endpoint.url}</span>
+                    <span className="block truncate text-xs text-muted">{endpoint.method} {endpoint.url}</span>
+                  </span>
+                </label>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       <div className="mb-3 max-h-36 space-y-2 overflow-auto">
-        {reports.map((report) => (
+        {reports.filter((report) => report.format === 'html' || report.format === 'pdf').map((report) => (
           <div
             key={report.id}
             className="flex items-center justify-between gap-2 rounded-md border border-border px-3 py-2 text-sm hover:bg-surface"
           >
             <button className="min-w-0 flex-1 text-left" onClick={() => setActiveReport(report)}>
-              <span className="font-medium">{report.format}</span>
+              <span className="font-medium uppercase">{report.format}</span>
               <span className="ml-2 text-xs text-muted">{new Date(report.generatedAt).toLocaleString()}</span>
             </button>
             <Button variant="ghost" onClick={() => downloadReport(report)} title="Download report">
@@ -2185,11 +2266,22 @@ function ReportsPanel({
         ))}
         {reports.length === 0 && <p className="text-sm text-muted">No reports yet.</p>}
       </div>
-      <pre className="max-h-96 overflow-auto rounded-md bg-slate-950 p-3 text-xs text-slate-100">
-        {activeReport?.content ?? 'Generate or select a report.'}
-      </pre>
+      {activeReport?.format === 'html' ? (
+        <iframe title="APIGenie report preview" className="h-[520px] w-full rounded-md border border-border bg-white" srcDoc={activeReport.content} />
+      ) : (
+        <div className="rounded-md border border-border bg-surface p-4 text-sm text-muted">
+          {activeReport ? 'PDF report selected. Use the download button to save it.' : 'Generate or select a report.'}
+        </div>
+      )}
     </section>
   );
+}
+
+function base64ToArrayBuffer(value: string): ArrayBuffer {
+  const binary = window.atob(value);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+  return bytes.buffer;
 }
 
 function ResultsPanel({ testRun }: { testRun: TestRun | null }) {
@@ -2214,6 +2306,8 @@ function ResultsPanel({ testRun }: { testRun: TestRun | null }) {
         </div>
       )}
 
+      {testRun && <RunExplanationPanel testRun={testRun} />}
+
       <div className="grid gap-5 xl:grid-cols-2">
         <FindingsList findings={testRun?.findings ?? []} />
         <ResultsTable results={testRun?.results ?? []} findings={testRun?.findings ?? []} />
@@ -2229,6 +2323,35 @@ function coverageFromRun(testRun: TestRun): CoverageSummary | null {
   const coverage = (aiSuggestions as { coverage?: unknown }).coverage;
   if (!coverage || typeof coverage !== 'object' || Array.isArray(coverage)) return null;
   return coverage as CoverageSummary;
+}
+
+function explainabilityFromRun(testRun: TestRun): Record<string, any> | null {
+  const aiSuggestions = testRun.aiSuggestions;
+  if (!aiSuggestions || typeof aiSuggestions !== 'object' || Array.isArray(aiSuggestions)) return null;
+  const explainability = (aiSuggestions as { explainability?: unknown }).explainability;
+  if (!explainability || typeof explainability !== 'object' || Array.isArray(explainability)) return null;
+  return explainability as Record<string, any>;
+}
+
+function RunExplanationPanel({ testRun }: { testRun: TestRun }) {
+  const explainability = explainabilityFromRun(testRun);
+  if (!explainability) return null;
+  const policy = explainability.policy ?? {};
+  const auth = explainability.auth ?? {};
+  const selection = explainability.testSelection ?? {};
+  return (
+    <section className="mb-5 rounded-md border border-border bg-surface p-3">
+      <h3 className="mb-3 text-sm font-semibold">Run explanation</h3>
+      <dl className="grid gap-2 md:grid-cols-3">
+        <DetailItem label="Policy source" value={String(policy.source ?? 'N/A')} />
+        <DetailItem label="Auth decision" value={String(auth.decision ?? 'N/A')} />
+        <DetailItem label="Selected tests" value={String(selection.selectedTests ?? testRun.totalTests)} />
+        {auth.tokenStatus && <DetailItem label="Token status" value={String(auth.tokenStatus)} />}
+        {auth.tokenPathUsed && <DetailItem label="Token path used" value={String(auth.tokenPathUsed)} />}
+        {selection.blockedTests !== undefined && <DetailItem label="Policy-blocked tests" value={String(selection.blockedTests)} />}
+      </dl>
+    </section>
+  );
 }
 
 function CoverageSummaryPanel({ coverage }: { coverage: CoverageSummary | null }) {
@@ -2345,6 +2468,17 @@ function FindingDetailsPanel({ finding }: { finding: Finding }) {
         </dl>
       </DetailBlock>
 
+      {details.decisionTrace && (
+        <DetailBlock title="Why APIGenie raised this">
+          <dl className="grid gap-2 sm:grid-cols-2">
+            <DetailItem label="Decision" value={details.decisionTrace.whyFindingWasRaised ?? 'N/A'} />
+            <DetailItem label="Severity reason" value={details.decisionTrace.severityRationale ?? 'N/A'} />
+            <DetailItem label="Rule source" value={details.decisionTrace.sourceRule ?? 'N/A'} />
+            <DetailItem label="Expected status source" value={details.decisionTrace.expectedStatusSource ?? 'N/A'} />
+          </dl>
+        </DetailBlock>
+      )}
+
       {grouped.relatedScenarios && grouped.relatedScenarios.length > 1 && (
         <DetailBlock title="Affected scenarios">
           <ul className="list-disc space-y-1 pl-5">
@@ -2432,10 +2566,6 @@ function FindingDetailsPanel({ finding }: { finding: Finding }) {
       <DetailBlock title="Recommended fix">
         <p>{details.recommendedFix ?? finding.recommendation ?? 'No recommendation provided.'}</p>
       </DetailBlock>
-
-      <DetailBlock title="Retest criteria">
-        <p>{details.retestCriteria ?? 'Repeat the test and confirm the finding no longer appears.'}</p>
-      </DetailBlock>
     </div>
   );
 }
@@ -2480,7 +2610,7 @@ function ResultsTable({ results, findings }: { results: TestRun['results']; find
     'cors_preflight',
     'data_protection',
   ]);
-  const performanceTypes = new Set(['rate_limit', 'performance_stability']);
+  const performanceTypes = new Set(['rate_limit', 'performance_stability', 'performance_concurrency']);
   const groups = [
     {
       title: 'Functional checks',
@@ -2630,6 +2760,14 @@ function TestResultDetails({
 }) {
   const request = result.requestSnapshot as Record<string, unknown> | null | undefined;
   const response = result.responseSnapshot as Record<string, unknown> | null | undefined;
+  const explainability =
+    request?.explainability && typeof request.explainability === 'object' && !Array.isArray(request.explainability)
+      ? (request.explainability as Record<string, unknown>)
+      : null;
+  const probeDetails =
+    request?.probeDetails && typeof request.probeDetails === 'object' && !Array.isArray(request.probeDetails)
+      ? (request.probeDetails as Record<string, unknown>)
+      : null;
 
   return (
     <div className="space-y-4 text-sm">
@@ -2643,6 +2781,37 @@ function TestResultDetails({
           <DetailItem label="Evidence" value={result.evidence ?? 'N/A'} />
         </dl>
       </DetailBlock>
+
+      {explainability && (
+        <DetailBlock title="Why this test ran">
+          <dl className="grid gap-2 sm:grid-cols-2">
+            <DetailItem label="Reason" value={String(explainability.whyThisRan ?? 'N/A')} />
+            <DetailItem label="Expected status source" value={String(explainability.expectedStatusSource ?? 'N/A')} />
+            <DetailItem label="Rule source" value={String(explainability.ruleSource ?? 'N/A')} />
+            <DetailItem label="Policy source" value={String(explainability.policySource ?? 'N/A')} />
+            <DetailItem label="Auth decision" value={String(explainability.authDecision ?? 'N/A')} />
+            {Boolean(explainability.blockedReason) && <DetailItem label="Blocked reason" value={String(explainability.blockedReason)} />}
+          </dl>
+        </DetailBlock>
+      )}
+
+      {probeDetails && (
+        <DetailBlock title="Probe details">
+          <dl className="grid gap-2 sm:grid-cols-2">
+            <DetailItem label="Objective" value={String(probeDetails.objective ?? 'N/A')} />
+            <DetailItem
+              label="Sequence"
+              value={
+                probeDetails.sequence && probeDetails.total
+                  ? `${String(probeDetails.sequence)} of ${String(probeDetails.total)}`
+                  : 'N/A'
+              }
+            />
+            <DetailItem label="Intensity" value={String(probeDetails.intensity ?? 'N/A')} />
+            <DetailItem label="Expected signal" value={String(probeDetails.expectedSignal ?? 'N/A')} />
+          </dl>
+        </DetailBlock>
+      )}
 
       {linkedFindings.length > 0 && (
         <DetailBlock title="Linked findings">

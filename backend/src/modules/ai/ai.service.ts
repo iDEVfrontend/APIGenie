@@ -103,7 +103,7 @@ export class AiService {
     try {
       return await this.createJsonResponse('apigenie_finding_evidence_review', {
         instructions:
-          'Review sanitized API validation evidence for false-positive risk. Do not request secrets or raw private data. Treat backend validator output as primary evidence. Return advisory JSON only; do not mark tests passed or failed.',
+          'Review sanitized API validation evidence for false-positive risk. Do not request secrets or raw private data. Treat backend validator output as primary evidence. Return advisory JSON only; do not mark tests passed or failed. Use direct evidence-based language. Avoid vague words such as may, might, could, possibly, appears, seems, likely unless confidence is inconclusive.',
         input,
         schema: {
           type: 'object',

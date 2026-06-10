@@ -29,6 +29,19 @@ export class PolicyResolverService {
     return {
       ...defaultValidationPolicy,
       ...rules,
+      executionConcurrency: this.clampedNumber(
+        rules.executionConcurrency,
+        defaultValidationPolicy.executionConcurrency,
+        1,
+        rules.performanceChecks?.allowDisruptive ? 10 : 4,
+      ),
+      rateLimitBurstSize: this.clampedNumber(
+        rules.rateLimitBurstSize,
+        defaultValidationPolicy.rateLimitBurstSize,
+        1,
+        rules.performanceChecks?.allowDisruptive ? 20 : 5,
+      ),
+      performanceChecks: this.performanceChecks(rules),
       authSetup: { ...defaultValidationPolicy.authSetup, ...(rules.authSetup ?? {}) },
       realisticTestData: {
         ...defaultValidationPolicy.realisticTestData,
@@ -43,6 +56,33 @@ export class PolicyResolverService {
       headerRecoveryHints: rules.headerRecoveryHints ?? defaultValidationPolicy.headerRecoveryHints,
       businessRules: Array.isArray(rules.businessRules) ? rules.businessRules : [],
     };
+  }
+
+  private performanceChecks(rules: Partial<EffectiveValidationPolicy>): NonNullable<EffectiveValidationPolicy['performanceChecks']> {
+    const allowDisruptive = rules.performanceChecks?.allowDisruptive === true;
+    return {
+      ...defaultValidationPolicy.performanceChecks,
+      ...(rules.performanceChecks ?? {}),
+      allowDisruptive,
+      warmProbeCount: this.clampedNumber(
+        rules.performanceChecks?.warmProbeCount,
+        defaultValidationPolicy.performanceChecks?.warmProbeCount ?? 2,
+        0,
+        allowDisruptive ? 10 : 3,
+      ),
+      concurrencyProbeCount: this.clampedNumber(
+        rules.performanceChecks?.concurrencyProbeCount,
+        defaultValidationPolicy.performanceChecks?.concurrencyProbeCount ?? 2,
+        0,
+        allowDisruptive ? 10 : 3,
+      ),
+    };
+  }
+
+  private clampedNumber(value: unknown, fallback: number, min: number, max: number): number {
+    const numeric = Number(value);
+    if (!Number.isFinite(numeric)) return fallback;
+    return Math.max(min, Math.min(max, Math.floor(numeric)));
   }
 
   private normalizeRequiredInputFields(

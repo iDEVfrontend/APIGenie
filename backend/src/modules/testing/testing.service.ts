@@ -35,6 +35,7 @@ import { PromptInjectionValidator } from './validators/prompt-injection.validato
 import { BusinessRuleValidator } from './validators/business-rule.validator';
 import { PaginationValidator } from './validators/pagination.validator';
 import { PerformanceBudgetValidator } from './validators/performance-budget.validator';
+import { PerformanceConcurrencyValidator } from './validators/performance-concurrency.validator';
 
 @Injectable()
 export class TestingService {
@@ -78,6 +79,7 @@ export class TestingService {
     businessRule: BusinessRuleValidator,
     pagination: PaginationValidator,
     performanceBudget: PerformanceBudgetValidator,
+    performanceConcurrency: PerformanceConcurrencyValidator,
     performanceStability: PerformanceStabilityValidator,
     sessionSecurity: SessionSecurityValidator,
     transportSecurity: TransportSecurityValidator,
@@ -102,6 +104,7 @@ export class TestingService {
       resourceConsumption,
       businessRule,
       rateLimit,
+      performanceConcurrency,
       performanceStability,
     ];
     this.analyzersByType = new Map(this.generators.map((validator) => [validator.name, validator]));
@@ -110,6 +113,7 @@ export class TestingService {
     this.rateLimit = rateLimit;
     this.functionalResponse = functionalResponse;
     this.performanceStability = performanceStability;
+    this.performanceConcurrency = performanceConcurrency;
     this.sessionSecurity = sessionSecurity;
     this.transportSecurity = transportSecurity;
     this.businessRule = businessRule;
@@ -122,6 +126,7 @@ export class TestingService {
   private readonly dataProtection: DataProtectionValidator;
   private readonly functionalResponse: FunctionalResponseValidator;
   private readonly performanceStability: PerformanceStabilityValidator;
+  private readonly performanceConcurrency: PerformanceConcurrencyValidator;
   private readonly sessionSecurity: SessionSecurityValidator;
   private readonly transportSecurity: TransportSecurityValidator;
   private readonly businessRule: BusinessRuleValidator;
@@ -134,7 +139,8 @@ export class TestingService {
     const policyRecord = await this.activePolicy(endpointId, endpoint.projectId);
     let policy = this.policyResolver.resolve(policyRecord?.rules);
     policy = this.applyEndpointProfile(policy, request.scenario);
-    request.headers = await this.applyAuthSetup(request.headers, policy, request.scenario, endpoint.projectId);
+    let authDecision = await this.applyAuthSetup(request.headers, policy, request.scenario, endpoint.projectId);
+    request.headers = authDecision.headers;
     this.safetyPolicy.assertTargetAllowed(request.url, policy);
 
     const context: ValidationContext = {
@@ -160,17 +166,18 @@ export class TestingService {
     );
 
     let generated = this.generators.flatMap((validator) => validator.generate(context));
-    let testCases = this.safetyPolicy.apply(generated, policy);
+    let testCases = this.withDecisionTrace(this.safetyPolicy.apply(generated, policy), policyRecord, authDecision.trace);
     let coverage = this.coverageSummary(generated, testCases, context, policy);
     const started = Date.now();
     let results = (await this.executeValidationPlan(testCases, policy.requestTimeoutMs, policy.executionConcurrency, policy)).map((result) =>
       this.businessRule.finalize(result),
     );
     if (this.shouldRetryWithFreshAuth(results, policy, request.scenario)) {
-      request.headers = await this.applyAuthSetup(request.headers, policy, request.scenario, endpoint.projectId, true);
+      authDecision = await this.applyAuthSetup(request.headers, policy, request.scenario, endpoint.projectId, true);
+      request.headers = authDecision.headers;
       context.headers = request.headers;
       generated = this.generators.flatMap((validator) => validator.generate(context));
-      testCases = this.safetyPolicy.apply(generated, policy);
+      testCases = this.withDecisionTrace(this.safetyPolicy.apply(generated, policy), policyRecord, authDecision.trace);
       coverage = this.coverageSummary(generated, testCases, context, policy);
       results = (await this.executeValidationPlan(testCases, policy.requestTimeoutMs, policy.executionConcurrency, policy)).map((result) =>
         this.businessRule.finalize(result),
@@ -184,7 +191,11 @@ export class TestingService {
         totalTests: testCases.length,
         startedAt: new Date(),
         effectivePolicy: policy as unknown as Prisma.InputJsonValue,
-        aiSuggestions: { scenarioDefaults: aiSuggestions, coverage } as Prisma.InputJsonValue,
+        aiSuggestions: {
+          scenarioDefaults: aiSuggestions,
+          coverage,
+          explainability: this.runExplainability(policyRecord, authDecision.trace, testCases),
+        } as Prisma.InputJsonValue,
       },
     });
 
@@ -316,6 +327,25 @@ export class TestingService {
       });
     }
     for (const finding of this.performanceStability.summarize(results, policy.responseTimeThresholdMs)) {
+      const calibratedFinding = this.calibrateFindingSeverity(finding);
+      const key = this.findingKey(calibratedFinding.issue, calibratedFinding.severity);
+      if (findingKeys.has(key)) continue;
+      findingKeys.add(key);
+      await this.prisma.finding.create({
+        data: {
+          testRunId: testRun.id,
+          issue: calibratedFinding.issue,
+          severity: calibratedFinding.severity,
+          evidence: calibratedFinding.evidence,
+          impact: calibratedFinding.impact,
+          recommendation: calibratedFinding.recommendation,
+          details: this.findingDetails(calibratedFinding) as Prisma.InputJsonValue,
+          affectedEndpoint: request.url,
+          scenario: calibratedFinding.scenario,
+        },
+      });
+    }
+    for (const finding of this.performanceConcurrency.summarize(results, policy.responseTimeThresholdMs)) {
       const calibratedFinding = this.calibrateFindingSeverity(finding);
       const key = this.findingKey(calibratedFinding.issue, calibratedFinding.severity);
       if (findingKeys.has(key)) continue;
@@ -473,12 +503,37 @@ export class TestingService {
       where: { isActive: true, projectId, endpointId: null },
       orderBy: { updatedAt: 'desc' },
     });
-    if (!endpointPolicy) return projectPolicy;
-    if (!projectPolicy) return endpointPolicy;
+    if (!endpointPolicy) {
+      return projectPolicy
+        ? {
+            ...projectPolicy,
+            policyTrace: {
+              source: 'Project policy',
+              projectPolicyApplied: true,
+              requestPolicyApplied: false,
+            },
+          }
+        : null;
+    }
+    if (!projectPolicy) {
+      return {
+        ...endpointPolicy,
+        policyTrace: {
+          source: 'Request policy',
+          projectPolicyApplied: false,
+          requestPolicyApplied: true,
+        },
+      };
+    }
 
     return {
       ...endpointPolicy,
       rules: this.mergePolicyRules(projectPolicy.rules, endpointPolicy.rules),
+      policyTrace: {
+        source: 'Request policy merged with project policy',
+        projectPolicyApplied: true,
+        requestPolicyApplied: true,
+      },
     };
   }
 
@@ -490,6 +545,7 @@ export class TestingService {
       ...endpointRules,
       authSetup: this.mergeProjectAuthSetup(projectRules.authSetup, endpointRules.authSetup),
       performanceBudget: this.mergeObject(projectRules.performanceBudget, endpointRules.performanceBudget),
+      performanceChecks: this.mergeObject(projectRules.performanceChecks, endpointRules.performanceChecks),
       realisticTestData: this.mergeRealisticTestData(projectRules.realisticTestData, endpointRules.realisticTestData),
       requestSchema: this.mergeObject(projectRules.requestSchema, endpointRules.requestSchema),
       responseSchema: this.mergeObject(projectRules.responseSchema, endpointRules.responseSchema),
@@ -577,7 +633,7 @@ export class TestingService {
         area: 'Performance budget',
         status: policy.performanceBudget ? 'tested' : 'skipped',
         reason: policy.performanceBudget
-          ? 'Baseline latency, response size, and warm-probe variance are compared with the active performance budget.'
+          ? 'Baseline latency, response size, warm-probe variance, and controlled concurrency samples are compared with the active performance budget.'
           : 'No performance budget is configured.',
       },
       {
@@ -1177,7 +1233,84 @@ export class TestingService {
       url: testCase.url,
       headers: this.redact(testCase.headers),
       body: this.redact(testCase.body),
+      explainability: testCase.decisionTrace,
+      probeDetails: testCase.probeDetails,
     };
+  }
+
+  private withDecisionTrace(
+    testCases: TestCase[],
+    policyRecord: { scope?: string; policyTrace?: Record<string, unknown> } | null,
+    authTrace: Record<string, unknown>,
+  ): TestCase[] {
+    return testCases.map((testCase) => ({
+      ...testCase,
+      decisionTrace: {
+        whyThisRan: this.whyTestRan(testCase),
+        expectedStatusSource: this.expectedStatusSource(testCase),
+        ruleSource: this.ruleSource(testCase),
+        authDecision: String(authTrace.decision ?? 'No project auth action was applied.'),
+        policySource: String(policyRecord?.policyTrace?.source ?? this.policySourceLabel(policyRecord)),
+        blockedReason: testCase.skipReason,
+      },
+    }));
+  }
+
+  private runExplainability(
+    policyRecord: { scope?: string; policyTrace?: Record<string, unknown> } | null,
+    authTrace: Record<string, unknown>,
+    testCases: TestCase[],
+  ) {
+    return {
+      policy: {
+        source: policyRecord?.policyTrace?.source ?? this.policySourceLabel(policyRecord),
+        requestPolicyApplied: Boolean(policyRecord?.policyTrace?.requestPolicyApplied ?? policyRecord?.scope === 'endpoint'),
+        projectPolicyApplied: Boolean(policyRecord?.policyTrace?.projectPolicyApplied ?? policyRecord?.scope === 'project'),
+      },
+      auth: authTrace,
+      testSelection: {
+        selectedTests: testCases.length,
+        blockedTests: testCases.filter((testCase) => testCase.skipExecution).length,
+      },
+    };
+  }
+
+  private policySourceLabel(policyRecord: { scope?: string } | null): string {
+    if (!policyRecord) return 'System default policy';
+    if (policyRecord.scope === 'endpoint') return 'Request policy';
+    if (policyRecord.scope === 'project') return 'Project policy';
+    return 'System policy';
+  }
+
+  private whyTestRan(testCase: TestCase): string {
+    if (testCase.businessRule) return `Generated from approved business rule: ${testCase.businessRule.name}.`;
+    if (testCase.type === 'baseline') return 'Runs the original request first to prove the endpoint succeeds before deeper checks.';
+    if (testCase.type === 'authentication' || testCase.type === 'jwt_hardening') return 'Generated because authentication data was detected for this request.';
+    if (testCase.type === 'authorization') return 'Generated because tenant, user, account, role, or ownership fields were detected.';
+    if (testCase.type === 'required_fields') return 'Generated from required fields in the active request contract or observed request.';
+    if (testCase.type === 'input_validation') return 'Generated from safe mutable request fields and validation policy.';
+    if (testCase.type === 'http_method') return 'Generated to confirm unsupported HTTP methods are rejected safely.';
+    if (testCase.type === 'rate_limit') return 'Generated as one request in a controlled lightweight burst to check visible throttling behavior.';
+    if (testCase.type === 'performance_stability') return 'Generated as a warm response repeat to measure latency stability, not rate limiting.';
+    if (testCase.type === 'performance_concurrency') return 'Generated as one sample in a small controlled concurrency batch to check endpoint stability.';
+    if (testCase.type === 'resource_consumption') return 'Generated from resource-consumption limits in the active lightweight performance policy.';
+    return `Generated by the ${testCase.type.replace(/_/g, ' ')} validator.`;
+  }
+
+  private expectedStatusSource(testCase: TestCase): string {
+    if (testCase.businessRule?.expectedStatuses?.length) return 'Approved business rule expected statuses.';
+    if (testCase.type === 'baseline') return 'Configured success status policy.';
+    if (testCase.type === 'authentication' || testCase.type === 'jwt_hardening') return 'Configured authentication failure status policy.';
+    if (testCase.type === 'authorization') return 'Configured authorization denial status policy.';
+    if (testCase.type === 'required_fields' || testCase.type === 'input_validation') return 'Configured validation failure status policy.';
+    if (testCase.type === 'http_method') return 'Configured method rejection status policy.';
+    return 'Active validation policy for this generated test.';
+  }
+
+  private ruleSource(testCase: TestCase): string {
+    if (testCase.businessRule) return 'Business requirement policy';
+    if (testCase.responseContract) return 'API contract or response schema policy';
+    return 'Runtime validator and active validation policy';
   }
 
   private applyEndpointProfile(policy: EffectiveValidationPolicy, scenario: ApiScenario): EffectiveValidationPolicy {
@@ -1204,16 +1337,44 @@ export class TestingService {
     scenario: ApiScenario,
     projectId: string,
     forceRefresh = false,
-  ) {
+  ): Promise<{ headers: Record<string, string>; trace: Record<string, unknown> }> {
     const setup = policy.authSetup;
-    if (scenario.authRequired === false || scenario.endpointProfile === 'public_auth_flow') return headers;
-    if (!setup?.enabled || !setup.curlRaw) return headers;
+    if (scenario.authRequired === false || scenario.endpointProfile === 'public_auth_flow') {
+      return {
+        headers,
+        trace: { decision: 'Project auth skipped because this endpoint is classified as a public auth flow.' },
+      };
+    }
+    if (!setup?.enabled || !setup.curlRaw) {
+      return {
+        headers,
+        trace: { decision: 'No project auth setup was applied.' },
+      };
+    }
     const header = setup.targetHeader ?? 'Authorization';
     const prefix = setup.prefix ?? 'Bearer ';
+    const existingHeader = this.headerValue(headers, header);
+    if (!forceRefresh && existingHeader && this.authHeaderUsable(existingHeader, prefix, setup.refreshSkewSeconds)) {
+      return {
+        headers,
+        trace: {
+          decision: `Request ${header} header preserved.`,
+          source: 'request_header',
+          tokenStatus: this.authTokenStatus(existingHeader, prefix, setup.refreshSkewSeconds),
+        },
+      };
+    }
     const setupKey = this.authSetupKey(setup);
     const cached = this.projectAuthCache.get(projectId);
     if (!forceRefresh && cached && cached.header === header && cached.prefix === prefix && cached.setupKey === setupKey && this.cachedTokenValid(cached, setup)) {
-      return { ...headers, [header]: this.authHeaderValue(cached.token, prefix) };
+      return {
+        headers: { ...headers, [header]: this.authHeaderValue(cached.token, prefix) },
+        trace: {
+          decision: `Cached project auth token injected into ${header}.`,
+          source: 'project_auth_cache',
+          tokenStatus: cached.expiresAtMs ? 'Cached JWT/TTL token is still valid.' : 'Cached opaque token has no known expiry.',
+        },
+      };
     }
     try {
       const parsed = this.curlParser.parse(setup.curlRaw);
@@ -1229,10 +1390,30 @@ export class TestingService {
         },
         policy.requestTimeoutMs,
       );
-      if (result.status !== 'passed') return headers;
+      if (result.status !== 'passed') {
+        return {
+          headers,
+          trace: {
+            decision: 'Project auth setup request did not return a configured success response.',
+            source: 'project_auth_setup',
+            setupStatus: result.responseCode ?? result.status,
+          },
+        };
+      }
       const responseBody = (result.responseSnapshot as { body?: unknown })?.body;
-      const token = this.valueAtPath(responseBody, setup.tokenJsonPath ?? 'auth') ?? this.discoverToken(responseBody);
-      if (!token) return headers;
+      const configuredPath = setup.tokenJsonPath ?? 'auth';
+      const configuredToken = this.valueAtPath(responseBody, configuredPath);
+      const token = configuredToken ?? this.discoverToken(responseBody);
+      if (!token) {
+        return {
+          headers,
+          trace: {
+            decision: 'Project auth setup succeeded but no token was found in the response.',
+            source: 'project_auth_setup',
+            configuredTokenPath: configuredPath,
+          },
+        };
+      }
       this.projectAuthCache.set(projectId, {
         token,
         header,
@@ -1240,9 +1421,21 @@ export class TestingService {
         expiresAtMs: this.tokenExpiryMs(token, setup.tokenTtlSeconds),
         setupKey,
       });
-      return { ...headers, [header]: this.authHeaderValue(token, prefix) };
+      return {
+        headers: { ...headers, [header]: this.authHeaderValue(token, prefix) },
+        trace: {
+          decision: forceRefresh ? `Project auth token refreshed and injected into ${header}.` : `Project auth token injected into ${header}.`,
+          source: 'project_auth_setup',
+          configuredTokenPath: configuredPath,
+          tokenPathUsed: configuredToken ? configuredPath : 'auto-discovered token field',
+          tokenStatus: this.tokenExpiryMs(token, setup.tokenTtlSeconds) ? 'Token expiry was recorded.' : 'Opaque token uses configured TTL.',
+        },
+      };
     } catch {
-      return headers;
+      return {
+        headers,
+        trace: { decision: 'Project auth setup failed during parsing or execution.', source: 'project_auth_setup' },
+      };
     }
   }
 
@@ -1296,6 +1489,39 @@ export class TestingService {
   private authHeaderValue(token: string, prefix: string): string {
     if (!prefix) return token;
     return token.toLowerCase().startsWith(prefix.trim().toLowerCase()) ? token : `${prefix}${token}`;
+  }
+
+  private headerValue(headers: Record<string, string>, targetHeader: string): string | null {
+    const entry = Object.entries(headers).find(([key]) => key.toLowerCase() === targetHeader.toLowerCase());
+    return entry?.[1]?.trim() || null;
+  }
+
+  private authHeaderUsable(value: string, prefix: string, refreshSkewSeconds?: number): boolean {
+    const token = this.stripAuthPrefix(value, prefix);
+    if (!token) return false;
+    const expiryMs = this.jwtExpiryMs(token);
+    if (!expiryMs) return true;
+    const skewMs = Math.max(0, refreshSkewSeconds ?? 120) * 1000;
+    return Date.now() + skewMs < expiryMs;
+  }
+
+  private stripAuthPrefix(value: string, prefix: string): string {
+    const trimmed = value.trim();
+    const normalizedPrefix = prefix.trim();
+    if (!normalizedPrefix) return trimmed;
+    return trimmed.toLowerCase().startsWith(normalizedPrefix.toLowerCase())
+      ? trimmed.slice(normalizedPrefix.length).trim()
+      : trimmed;
+  }
+
+  private authTokenStatus(value: string, prefix: string, refreshSkewSeconds?: number): string {
+    const token = this.stripAuthPrefix(value, prefix);
+    const expiryMs = this.jwtExpiryMs(token);
+    if (!expiryMs) return 'Existing token is opaque or not a JWT; APIGenie preserved it.';
+    const skewMs = Math.max(0, refreshSkewSeconds ?? 120) * 1000;
+    if (Date.now() >= expiryMs) return 'Existing JWT is expired.';
+    if (Date.now() + skewMs >= expiryMs) return 'Existing JWT is near expiry.';
+    return 'Existing JWT is valid.';
   }
 
   private valueAtPath(value: unknown, path: string): string | null {
@@ -1600,10 +1826,25 @@ export class TestingService {
         finding.expectedBehaviour ??
         this.expectedBehaviourFor(finding, result?.testCase.expectedStatuses ?? []),
       recommendedFix: finding.recommendation,
-      retestCriteria:
-        finding.retestCriteria ??
-        `Repeat "${finding.scenario}" and confirm the response follows the configured expected status policy.`,
+      decisionTrace: {
+        whyFindingWasRaised: this.findingDecisionReason(finding, result),
+        severityRationale: this.severityRationale(finding, result),
+        sourceRule: result?.testCase.decisionTrace?.ruleSource ?? 'Validator evidence',
+        expectedStatusSource: result?.testCase.decisionTrace?.expectedStatusSource ?? 'Active validation policy',
+      },
     };
+  }
+
+  private findingDecisionReason(finding: import('./types/testing.types').FindingDraft, result?: TestExecutionResult): string {
+    if (!result) return 'APIGenie raised this finding from run-level evidence.';
+    return `The "${result.testCase.scenario}" test returned ${result.responseCode ?? result.status}; expected ${result.testCase.expectedStatuses.join(', ')}.`;
+  }
+
+  private severityRationale(finding: import('./types/testing.types').FindingDraft, result?: TestExecutionResult): string {
+    if (finding.severity === 'Critical') return 'Critical because the failed check affects authentication, authorization, or high-risk access control behavior.';
+    if (finding.severity === 'Major') return 'Major because the endpoint behavior violates the active policy or approved contract for this scenario.';
+    if (result?.status === 'failed') return 'Minor because the evidence shows a policy deviation with limited immediate exploit impact.';
+    return 'Severity is based on the validator category and observed evidence.';
   }
 
   private async applyAiFindingReviews(
@@ -1635,10 +1876,11 @@ export class TestingService {
         null,
       );
       if (!review) continue;
-      const aiSummary = `${review.confidence ?? 'inconclusive'} confidence, ${review.falsePositiveRisk ?? 'unknown'} false-positive risk: ${
-        review.reason ?? 'No AI reason provided.'
+      const sanitizedReview = this.sanitizeAiReview(review);
+      const aiSummary = `${sanitizedReview.confidence ?? 'inconclusive'} confidence, ${sanitizedReview.falsePositiveRisk ?? 'unknown'} false-positive risk: ${
+        sanitizedReview.reason ?? 'No AI reason provided.'
       }`;
-      const details = this.mergeAiReview(finding.details, review);
+      const details = this.mergeAiReview(finding.details, sanitizedReview);
       await this.prisma.finding.update({
         where: { id: finding.id },
         data: {
@@ -1719,6 +1961,28 @@ export class TestingService {
       ...(base as Record<string, unknown>),
       aiReview: review,
     };
+  }
+
+  private sanitizeAiReview(review: Record<string, unknown>): Record<string, unknown> {
+    return Object.fromEntries(
+      Object.entries(review).map(([key, value]) => [
+        key,
+        typeof value === 'string' ? this.removeAmbiguousReviewWords(value) : value,
+      ]),
+    );
+  }
+
+  private removeAmbiguousReviewWords(value: string): string {
+    return value
+      .replace(/\bmay be\b/gi, 'is')
+      .replace(/\bmay\b/gi, 'can')
+      .replace(/\bmight\b/gi, 'can')
+      .replace(/\bcould\b/gi, 'can')
+      .replace(/\bpossibly\b/gi, '')
+      .replace(/\bappears to\b/gi, 'is shown to')
+      .replace(/\bseems to\b/gi, 'is shown to')
+      .replace(/\s{2,}/g, ' ')
+      .trim();
   }
 
   private redactPath(path: string): string {
@@ -2003,7 +2267,13 @@ export class TestingService {
       return [
         effectiveBaselineResult,
         ...remaining.map((testCase) => ({
-          testCase,
+          testCase: {
+            ...testCase,
+            decisionTrace: {
+              ...(testCase.decisionTrace ?? {}),
+              blockedReason: 'Baseline request did not return a configured success response.',
+            },
+          },
           status: 'blocked' as const,
           evidence: 'Skipped because the baseline request did not return a configured success response.',
         })),

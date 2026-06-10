@@ -80,6 +80,21 @@ export type TestCase = {
   skipExecution?: boolean;
   skipReason?: string;
   businessRule?: BusinessValidationRule;
+  probeDetails?: {
+    objective?: string;
+    sequence?: number;
+    total?: number;
+    intensity?: string;
+    expectedSignal?: string;
+  };
+  decisionTrace?: {
+    whyThisRan?: string;
+    expectedStatusSource?: string;
+    ruleSource?: string;
+    authDecision?: string;
+    policySource?: string;
+    blockedReason?: string;
+  };
 };
 
 export type TestExecutionResult = {

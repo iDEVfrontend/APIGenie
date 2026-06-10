@@ -18,6 +18,11 @@ export type EffectiveValidationPolicy = {
     maxVarianceMs?: number;
     regressionMultiplier?: number;
   };
+  performanceChecks?: {
+    warmProbeCount?: number;
+    concurrencyProbeCount?: number;
+    allowDisruptive?: boolean;
+  };
   executionConcurrency: number;
   rateLimitBurstSize: number;
   destructiveMethodsAllowed: boolean;
@@ -134,6 +139,11 @@ export const defaultValidationPolicy: EffectiveValidationPolicy = {
     maxResponseKb: 512,
     maxVarianceMs: 1500,
     regressionMultiplier: 2,
+  },
+  performanceChecks: {
+    warmProbeCount: 2,
+    concurrencyProbeCount: 2,
+    allowDisruptive: false,
   },
   executionConcurrency: 4,
   rateLimitBurstSize: 3,

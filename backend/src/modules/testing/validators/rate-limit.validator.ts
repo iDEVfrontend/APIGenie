@@ -7,9 +7,10 @@ export class RateLimitValidator implements Validator {
   name = 'rate_limit';
 
   generate(context: ValidationContext): TestCase[] {
+    const total = context.policy.rateLimitBurstSize;
     return Array.from({ length: context.policy.rateLimitBurstSize }).map((_, index) => ({
       type: this.name,
-      scenario: `Rate limit probe ${index + 1}`,
+      scenario: `Controlled rate-limit burst ${index + 1}/${total}`,
       method: context.method,
       url: context.url,
       headers: context.headers,
@@ -23,6 +24,14 @@ export class RateLimitValidator implements Validator {
           ...context.policy.throttlingStatuses,
         ]),
       ],
+      probeDetails: {
+        objective: 'Check whether a small repeated-request burst receives safe responses and exposes visible throttling behavior when configured.',
+        sequence: index + 1,
+        total,
+        intensity: 'Lightweight sequential burst using the same baseline request shape.',
+        expectedSignal:
+          'A normal safe response, validation/auth denial, or 429 throttling response is acceptable. Timeouts are reported as inconclusive availability signals.',
+      },
     }));
   }
 
@@ -52,7 +61,7 @@ export class RateLimitValidator implements Validator {
             recommendation: 'Apply project-appropriate throttling and return configured rate-limit headers/statuses.',
             expectedBehaviour: 'The API should throttle repeated requests according to the configured rate-limit policy.',
             retestCriteria: 'Repeat the controlled burst and confirm that throttling status or rate-limit headers are returned.',
-            scenario: 'Rate limit probe',
+            scenario: 'Controlled rate-limit burst',
           },
         ];
   }

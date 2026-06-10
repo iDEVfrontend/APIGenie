@@ -1,4 +1,4 @@
-import { IsIn, IsOptional, IsUUID } from 'class-validator';
+import { IsArray, IsIn, IsOptional, IsUUID } from 'class-validator';
 
 export class CreateReportDto {
   @IsUUID()
@@ -8,6 +8,11 @@ export class CreateReportDto {
   @IsUUID()
   testRunId?: string;
 
-  @IsIn(['markdown', 'html', 'json'])
-  format: 'markdown' | 'html' | 'json';
+  @IsIn(['html', 'pdf'])
+  format: 'html' | 'pdf';
+
+  @IsOptional()
+  @IsArray()
+  @IsUUID('4', { each: true })
+  excludedEndpointIds?: string[];
 }
