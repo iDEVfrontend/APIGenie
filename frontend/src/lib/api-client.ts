@@ -1,4 +1,4 @@
-import { clearSession, getAccessToken, getRefreshToken, setSession } from './storage';
+import { clearSession, getAccessToken, setSession } from './storage';
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL ?? 'http://localhost:4000/api';
 
@@ -25,15 +25,8 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
     return parse<T>(response);
   }
 
-  const refreshToken = getRefreshToken();
-  if (!refreshToken) {
-    clearSession();
-    return parse<T>(response);
-  }
-
   const refreshResponse = await request('/auth/refresh', {
     method: 'POST',
-    body: { refreshToken },
     auth: false,
   });
   if (!refreshResponse.ok) {
@@ -42,9 +35,8 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
   }
   const refreshed = await refreshResponse.json();
   setSession({
-    accessToken: refreshed.accessToken,
-    refreshToken: refreshed.refreshToken,
-    user: refreshed.user ?? {},
+      accessToken: refreshed.accessToken,
+      user: refreshed.user ?? {},
   });
   return parse<T>(await request(path, options));
 }
@@ -66,6 +58,7 @@ async function request(path: string, options: RequestOptions) {
       headers,
       body: options.body === undefined ? undefined : JSON.stringify(options.body),
       signal: controller.signal,
+      credentials: 'include',
     });
   } catch (error) {
     if (error instanceof DOMException && error.name === 'AbortError') {

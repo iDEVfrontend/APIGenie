@@ -141,7 +141,7 @@ export class TestingService {
     policy = this.applyEndpointProfile(policy, request.scenario);
     let authDecision = await this.applyAuthSetup(request.headers, policy, request.scenario, endpoint.projectId);
     request.headers = authDecision.headers;
-    this.safetyPolicy.assertTargetAllowed(request.url, policy);
+    await this.safetyPolicy.assertTargetAllowed(request.url, policy);
 
     const context: ValidationContext = {
       endpointId,
@@ -446,7 +446,7 @@ export class TestingService {
     policy = this.applyEndpointProfile(policy, request.scenario);
     let safety: { status: 'passed' | 'failed'; message: string };
     try {
-      this.safetyPolicy.assertTargetAllowed(request.url, policy);
+      await this.safetyPolicy.assertTargetAllowed(request.url, policy);
       safety = { status: 'passed', message: 'Target is allowed by the active policy.' };
     } catch (caught) {
       safety = { status: 'failed', message: caught instanceof Error ? caught.message : 'Target safety check failed.' };
@@ -1233,6 +1233,9 @@ export class TestingService {
       url: testCase.url,
       headers: this.redact(testCase.headers),
       body: this.redact(testCase.body),
+      // This is execution metadata for result presentation only. It preserves the
+      // exact expectation that was evaluated without changing how a test runs.
+      expectedStatuses: testCase.expectedStatuses,
       explainability: testCase.decisionTrace,
       probeDetails: testCase.probeDetails,
     };
@@ -1389,6 +1392,7 @@ export class TestingService {
           expectedStatuses: policy.expectedSuccessStatuses,
         },
         policy.requestTimeoutMs,
+        policy,
       );
       if (result.status !== 'passed') {
         return {
@@ -1749,6 +1753,7 @@ export class TestingService {
         expectedStatuses: context.policy.expectedSuccessStatuses,
       },
       timeoutMs,
+      context.policy,
     );
     if (result.status === 'passed') {
       context.scenario.authRequired = false;
@@ -2237,11 +2242,12 @@ export class TestingService {
     testCases: TestCase[],
     timeoutMs: number,
     concurrency: number,
+    policy: EffectiveValidationPolicy,
   ): Promise<TestExecutionResult[]> {
     const results: TestExecutionResult[] = [];
     for (let index = 0; index < testCases.length; index += concurrency) {
       const batch = testCases.slice(index, index + concurrency);
-      results.push(...(await Promise.all(batch.map((testCase) => this.executor.execute(testCase, timeoutMs)))));
+      results.push(...(await Promise.all(batch.map((testCase) => this.executor.execute(testCase, timeoutMs, policy)))));
     }
     return results;
   }
@@ -2253,9 +2259,9 @@ export class TestingService {
     policy: EffectiveValidationPolicy,
   ): Promise<TestExecutionResult[]> {
     const baseline = testCases.find((testCase) => testCase.type === 'baseline');
-    if (!baseline) return this.executeWithConcurrency(testCases, timeoutMs, concurrency);
+    if (!baseline) return this.executeWithConcurrency(testCases, timeoutMs, concurrency, policy);
 
-    const baselineResult = await this.executor.execute(baseline, timeoutMs);
+    const baselineResult = await this.executor.execute(baseline, timeoutMs, policy);
     const recovered = await this.recoverBaselineIfPossible(baseline, baselineResult, timeoutMs, policy);
     const effectiveBaselineResult = recovered?.result ?? baselineResult;
     const remaining = testCases
@@ -2280,7 +2286,7 @@ export class TestingService {
       ];
     }
 
-    return [effectiveBaselineResult, ...(await this.executeWithConcurrency(remaining, timeoutMs, concurrency))];
+    return [effectiveBaselineResult, ...(await this.executeWithConcurrency(remaining, timeoutMs, concurrency, policy))];
   }
 
   private async recoverBaselineIfPossible(
@@ -2299,7 +2305,7 @@ export class TestingService {
         ...baseline,
         headers: { ...baseline.headers, ...headers },
       };
-      const retryResult = await this.executor.execute(retryCase, timeoutMs);
+      const retryResult = await this.executor.execute(retryCase, timeoutMs, policy);
       return {
         headers,
         result: {

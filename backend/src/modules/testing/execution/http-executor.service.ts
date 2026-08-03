@@ -1,11 +1,17 @@
 import { Injectable } from '@nestjs/common';
 import axios, { AxiosError } from 'axios';
 import { randomUUID } from 'crypto';
+import { Agent as HttpAgent } from 'http';
+import { Agent as HttpsAgent } from 'https';
+import { EffectiveValidationPolicy } from '../../../config/validation.config';
+import { ResolvedTarget, SafetyPolicyService } from './safety-policy.service';
 import { TestCase, TestExecutionResult } from '../types/testing.types';
 
 @Injectable()
 export class HttpExecutorService {
-  async execute(testCase: TestCase, timeoutMs: number): Promise<TestExecutionResult> {
+  constructor(private readonly safetyPolicy: SafetyPolicyService = new SafetyPolicyService()) {}
+
+  async execute(testCase: TestCase, timeoutMs: number, policy: EffectiveValidationPolicy): Promise<TestExecutionResult> {
     const normalizedTestCase = {
       ...testCase,
       expectedStatuses: [...new Set(testCase.expectedStatuses)],
@@ -21,12 +27,16 @@ export class HttpExecutorService {
 
     const started = Date.now();
     try {
+      const target = await this.safetyPolicy.assertTargetAllowed(normalizedTestCase.url, policy);
       const response = await axios.request({
         method: normalizedTestCase.method,
         url: normalizedTestCase.url,
         headers: this.runtimeHeaders(normalizedTestCase.headers),
         data: normalizedTestCase.body,
         timeout: timeoutMs,
+        maxRedirects: 0,
+        httpAgent: this.agentFor(target, HttpAgent),
+        httpsAgent: this.agentFor(target, HttpsAgent),
         validateStatus: () => true,
       });
       const responseTime = Date.now() - started;
@@ -55,6 +65,15 @@ export class HttpExecutorService {
         evidence: this.errorEvidence(normalizedTestCase, message),
       };
     }
+  }
+
+  // The Agent lookup pins the connection to the addresses validated immediately
+  // beforehand. This closes the DNS-rebinding window without changing TLS SNI.
+  private agentFor(target: ResolvedTarget, Agent: typeof HttpAgent | typeof HttpsAgent) {
+    const address = target.addresses[0];
+    return new Agent({
+      lookup: (_hostname, options, callback) => callback(null, address, address.includes(':') ? 6 : 4),
+    });
   }
 
   private evidence(testCase: TestCase, status: number, headerEvidence: string): string {

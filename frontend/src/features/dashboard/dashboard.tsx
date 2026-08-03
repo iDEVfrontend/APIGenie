@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Input, Textarea } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { StatusBadge } from '@/components/ui/status-badge';
-import { clearSession, getRefreshToken } from '@/lib/storage';
+import { clearSession } from '@/lib/storage';
 import { CoverageSummary, Endpoint, Finding, Project, Report, TestRun, User } from '@/lib/types';
 import { createEndpoint, deleteEndpoint, listEndpoints, updateEndpoint } from '@/services/endpoints.service';
 import { logout } from '@/services/auth.service';
@@ -151,13 +151,10 @@ export function Dashboard({
   }
 
   async function signOut() {
-    const refreshToken = getRefreshToken();
-    if (refreshToken) {
-      try {
-        await logout(refreshToken);
-      } catch {
-        // Local session cleanup should still proceed.
-      }
+    try {
+      await logout();
+    } catch {
+      // Local session cleanup should still proceed.
     }
     clearSession();
     onLogout();
@@ -210,7 +207,7 @@ export function Dashboard({
     <main className="min-h-screen bg-surface">
       <DashboardHeader user={user} onLogout={signOut} />
 
-      <div className="mx-auto grid max-w-7xl gap-5 px-5 py-5 lg:grid-cols-[320px_1fr]">
+      <div className="mx-auto grid max-w-7xl gap-3 px-3 py-3 lg:grid-cols-[260px_minmax(0,1fr)] lg:px-4">
         <aside>
           <ProjectSidebar
             projects={projects}
@@ -261,7 +258,7 @@ export function Dashboard({
           />
         </aside>
 
-        <section className="space-y-5">
+        <section className="min-w-0 space-y-5">
           {message && (
             <div className="flex items-center justify-between rounded-md border border-border bg-white px-4 py-3 text-sm shadow-soft">
               <span>{message}</span>
@@ -524,9 +521,9 @@ function ProjectSidebar({
   }, []);
 
   return (
-    <nav ref={sidebarRef} className="sticky top-5 rounded-lg border border-border bg-white p-4 shadow-soft">
-      <div className="mb-3 flex items-center justify-between">
-        <h2 className="font-semibold">Projects</h2>
+    <nav ref={sidebarRef} className="sticky top-3 rounded-lg border border-border bg-white p-3 shadow-soft">
+      <div className="mb-2 flex items-center justify-between">
+        <h2 className="text-sm font-semibold">Projects</h2>
         <div className="flex gap-1">
           <Button variant="ghost" onClick={onRefreshProjects} disabled={loading} title="Refresh projects">
             <RefreshCw size={16} />
@@ -549,28 +546,28 @@ function ProjectSidebar({
                 }`}
               >
                 <button
-                  className="flex min-w-0 flex-1 items-center gap-2 px-3 py-2 text-left text-sm"
+                  className="flex min-w-0 flex-1 items-center gap-1.5 px-2 py-1.5 text-left text-xs"
                   onClick={() => onSelectProject(project.id)}
                 >
                   <ChevronDown
-                    size={15}
+                    size={14}
                     className={`shrink-0 transition ${isExpanded ? 'rotate-0' : '-rotate-90'}`}
                     aria-hidden="true"
                   />
                   <span className="min-w-0 flex-1">
                     <span className="block truncate font-medium">{project.name}</span>
-                    <span className="text-xs text-muted">{project.environment}</span>
+                    <span className="text-[10px] text-muted">{project.environment}</span>
                   </span>
                 </button>
                 <button
-                  className="mr-1 rounded p-1.5 hover:bg-white"
+                  className="mr-0.5 rounded p-1 hover:bg-white"
                   onClick={(event) => {
                     event.stopPropagation();
                     setOpenMenuProjectId(openMenuProjectId === project.id ? null : project.id);
                   }}
                   title="Project actions"
                 >
-                  <MoreVertical size={16} />
+                  <MoreVertical size={14} />
                 </button>
 
                 {openMenuProjectId === project.id && (
@@ -620,8 +617,8 @@ function ProjectSidebar({
               </div>
 
               {isExpanded && (
-                <div className="border-t border-border bg-surface/60 px-2 py-2">
-                  <div className="ml-3 border-l border-border pl-3">
+                <div className="border-t border-border bg-surface/60 px-1.5 py-1.5">
+                  <div className="ml-2.5 border-l border-border pl-2.5">
                     {endpoints.map((endpoint) => {
                       const isActiveEndpoint = endpoint.id === selectedEndpointId;
                       return (
@@ -639,11 +636,11 @@ function ProjectSidebar({
                         />
                         {isActiveEndpoint && <span className="absolute left-0 top-1.5 h-[calc(100%-12px)] w-1 rounded-r bg-teal-600" aria-hidden="true" />}
                         <button
-                          className="flex min-w-0 flex-1 items-center gap-2 px-2 py-2 pl-3 text-left"
+                          className="flex min-w-0 flex-1 items-center gap-1.5 px-1.5 py-1.5 pl-2.5 text-left"
                           onClick={() => onSelectEndpoint(endpoint.id)}
                         >
                           <span
-                            className={`shrink-0 rounded border px-1.5 py-0.5 font-semibold text-[10px] ${
+                            className={`shrink-0 rounded border px-1 py-0.5 font-semibold text-[9px] ${
                               isActiveEndpoint ? 'border-teal-600 bg-white text-teal-800' : 'border-border bg-white'
                             }`}
                           >
@@ -651,11 +648,11 @@ function ProjectSidebar({
                           </span>
                           <span className="min-w-0 flex-1">
                             <span className="block truncate font-medium">{endpoint.name || 'Untitled request'}</span>
-                            <span className="block truncate text-[11px] text-muted">{endpoint.url}</span>
+                            <span className="block truncate text-[9px] text-muted">{endpoint.url}</span>
                           </span>
                         </button>
                         <button
-                          className="mr-1 rounded p-1.5 opacity-80 hover:bg-surface"
+                          className="mr-0.5 rounded p-1 opacity-80 hover:bg-surface"
                           onClick={(event) => {
                             event.stopPropagation();
                             setOpenMenuEndpointId(openMenuEndpointId === endpoint.id ? null : endpoint.id);
@@ -740,7 +737,7 @@ function ProjectForm({
   }
 
   return (
-    <section className="rounded-lg border border-border bg-white p-4 shadow-soft">
+    <section className="min-w-0 max-w-full rounded-lg border border-border bg-white p-4 shadow-soft">
       <div className="mb-3 flex items-center justify-between gap-3">
         <h2 className="font-semibold">{title}</h2>
         {onCancel && (
@@ -2297,7 +2294,7 @@ function ResultsPanel({ testRun }: { testRun: TestRun | null }) {
       </div>
 
       {testRun && (
-        <div className="mb-5 grid gap-3 sm:grid-cols-5">
+        <div className="mb-5 grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-5">
           <Metric label="Total" value={testRun.totalTests} />
           <Metric label="Passed" value={testRun.passedTests} />
           <Metric label="Failed" value={testRun.failedTests} />
@@ -2308,9 +2305,9 @@ function ResultsPanel({ testRun }: { testRun: TestRun | null }) {
 
       {testRun && <RunExplanationPanel testRun={testRun} />}
 
-      <div className="grid gap-5 xl:grid-cols-2">
-        <FindingsList findings={testRun?.findings ?? []} />
+      <div className="space-y-5">
         <ResultsTable results={testRun?.results ?? []} findings={testRun?.findings ?? []} />
+        <FindingsList findings={testRun?.findings ?? []} />
       </div>
       {testRun && <CoverageSummaryPanel coverage={coverageFromRun(testRun)} />}
     </section>
@@ -2396,24 +2393,29 @@ function FindingsList({ findings }: { findings: Finding[] }) {
   const groupedFindings = groupFindings(findings);
 
   return (
-    <div>
-      <h3 className="mb-3 text-sm font-semibold">Findings</h3>
-      <div className="max-h-[480px] space-y-3 overflow-auto">
+    <div className="rounded-xl border border-[#d7e4d2] bg-[#f8fbf5] p-4">
+      <div className="mb-3 flex items-center justify-between gap-3">
+        <h3 className="text-sm font-semibold text-[#1b4332]">Findings</h3>
+        <span className="rounded-full bg-white px-3 py-1 text-xs font-semibold text-[#476254] shadow-sm">
+          {groupedFindings.length}
+        </span>
+      </div>
+      <div className="max-h-[420px] space-y-3 overflow-auto pr-1">
         {groupedFindings.map((finding) => {
           const details = finding.details ?? {};
           const isOpen = openId === finding.id;
           return (
-            <article key={finding.id} className="rounded-md border border-border bg-white">
+            <article key={finding.id} className="overflow-hidden rounded-xl border border-[#d7e4d2] bg-white shadow-[0_8px_20px_rgba(27,67,50,0.05)]">
               <button
-                className="flex w-full items-start justify-between gap-3 px-3 py-3 text-left hover:bg-surface"
+                className="flex w-full items-start justify-between gap-3 px-4 py-3 text-left hover:bg-[#f4f8ef]"
                 onClick={() => setOpenId(isOpen ? null : finding.id)}
               >
                 <span className="min-w-0">
-                  <span className="block font-medium">{details.title ?? finding.issue}</span>
-                  <span className="mt-1 line-clamp-2 block text-sm text-muted">
+                  <span className="block font-medium text-[#163125]">{details.title ?? finding.issue}</span>
+                  <span className="mt-1 line-clamp-2 block text-sm text-[#52665b]">
                     {details.summary ?? finding.evidence}
                   </span>
-                  <span className="mt-2 block text-xs text-muted">{details.category ?? finding.scenario}</span>
+                  <span className="mt-2 block text-xs uppercase tracking-[0.14em] text-[#728676]">{details.category ?? finding.scenario}</span>
                 </span>
                 <span className="flex shrink-0 items-center gap-2">
                   <StatusBadge value={details.severity ?? finding.severity} />
@@ -2429,7 +2431,7 @@ function FindingsList({ findings }: { findings: Finding[] }) {
             </article>
           );
         })}
-        {groupedFindings.length === 0 && <p className="text-sm text-muted">No findings yet.</p>}
+        {groupedFindings.length === 0 && <p className="text-sm text-[#6f7f74]">No findings yet.</p>}
       </div>
     </div>
   );
@@ -2589,129 +2591,460 @@ function DetailItem({ label, value }: { label: string; value: string | number })
 }
 
 function ResultsTable({ results, findings }: { results: TestRun['results']; findings: Finding[] }) {
-  const [openId, setOpenId] = useState<string | null>(null);
   const findingsByScenario = useMemo(() => groupFindingsByScenario(findings), [findings]);
-  const functionalTypes = new Set([
-    'baseline',
-    'input_validation',
-    'required_fields',
-    'http_method',
-    'functional_response',
-    'content_negotiation',
-    'abuse_probes',
-  ]);
-  const businessTypes = new Set(['business_rule']);
-  const securityTypes = new Set([
-    'authentication',
-    'jwt_hardening',
-    'authorization',
-    'injection',
-    'security_headers',
-    'cors_preflight',
-    'data_protection',
-  ]);
-  const performanceTypes = new Set(['rate_limit', 'performance_stability', 'performance_concurrency']);
-  const groups = [
-    {
-      title: 'Functional checks',
-      results: results.filter((result) => functionalTypes.has(result.testType)),
-    },
-    {
-      title: 'Security checks',
-      results: results.filter((result) => securityTypes.has(result.testType)),
-    },
-    {
-      title: 'Business requirement checks',
-      results: results.filter((result) => businessTypes.has(result.testType)),
-    },
-    {
-      title: 'Performance checks',
-      results: results.filter((result) => performanceTypes.has(result.testType)),
-    },
-    {
-      title: 'Other checks',
-      results: results.filter(
-        (result) =>
-          !functionalTypes.has(result.testType) &&
-          !securityTypes.has(result.testType) &&
-          !businessTypes.has(result.testType) &&
-          !performanceTypes.has(result.testType),
-      ),
-    },
-  ].filter((group) => group.results.length > 0);
-
   return (
-    <div>
-      <h3 className="mb-3 text-sm font-semibold">Test results</h3>
-      <div className="max-h-[480px] space-y-4 overflow-auto">
-        {groups.map((group) => (
-          <section key={group.title} className="rounded-md border border-border">
-            <div className="flex items-center justify-between bg-surface px-3 py-2">
-              <h4 className="text-xs font-semibold uppercase text-muted">{group.title}</h4>
-              <span className="text-xs text-muted">{group.results.length}</span>
-            </div>
-            <table className="w-full table-fixed text-left text-sm">
-              <thead className="bg-white text-xs uppercase text-muted">
-                <tr>
-                  <th className="px-3 py-2">Scenario</th>
-                  <th className="w-32 px-3 py-2">Status</th>
-                  <th className="w-16 px-3 py-2">Code</th>
+    <div className="min-w-0 max-w-full rounded-xl border border-[#d7e4d2] bg-[#f6faf2] p-3 shadow-[0_12px_30px_rgba(27,67,50,0.06)] sm:p-4">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h3 className="text-sm font-semibold text-[#1b4332]">Test results</h3>
+          <p className="text-[11px] text-[#728676]">Every validation’s expected and observed outcome is retained in the table. Scroll horizontally on smaller screens.</p>
+        </div>
+        <span className="rounded-full bg-white px-3 py-1 text-[10px] font-semibold uppercase tracking-[0.12em] text-[#476254] shadow-sm">
+          {results.length} rows
+        </span>
+      </div>
+      <div className="max-w-full overflow-x-auto rounded-xl border border-[#d7e4d2] bg-white" tabIndex={0} aria-label="Validation results table. Scroll horizontally to view all columns.">
+        <table className="min-w-[1050px] w-full table-fixed text-left text-[9px] leading-tight text-[#21352a]">
+          <colgroup>
+            <col className="w-[13%]" />
+            <col className="w-[10%]" />
+            <col className="w-[5%]" />
+            <col className="w-[5%]" />
+            <col className="w-[8%]" />
+            <col className="w-[10%]" />
+            <col className="w-[12%]" />
+            <col className="w-[4%]" />
+            <col className="w-[4%]" />
+            <col className="w-[5%]" />
+            <col className="w-[4%]" />
+            <col className="w-[6%]" />
+            <col className="w-[7%]" />
+            <col className="w-[7%]" />
+          </colgroup>
+          <thead className="bg-[#11233f] text-[7px] font-semibold uppercase tracking-[0.06em] text-white sm:text-[8px]">
+            <tr>
+              <th className="px-1.5 py-1.5">Test</th>
+              <th className="px-1 py-1.5">Expected result</th>
+              <th className="px-1 py-1.5">HTTP</th>
+              <th className="px-1 py-1.5">Severity</th>
+              <th className="px-1 py-1.5">Issue</th>
+              <th className="px-1 py-1.5">Action</th>
+              <th className="px-1 py-1.5">Explanation</th>
+              <th className="px-1 py-1.5 text-center">Brand</th>
+              <th className="px-1 py-1.5 text-center">Internal</th>
+              <th className="px-1 py-1.5 text-center">Unexpected</th>
+              <th className="px-1 py-1.5 text-center">Business</th>
+              <th className="px-1 py-1.5">Keywords</th>
+              <th className="px-1 py-1.5">Findings</th>
+              <th className="px-1 py-1.5">Postman</th>
+            </tr>
+          </thead>
+          <tbody>
+            {results.map((result) => {
+              const linkedFindings = uniqueFindings(findingsByScenario.get(normalizeScenario(result.scenario)) ?? []);
+              const displayStatus = displayStatusForResult(result.status, linkedFindings);
+              const rowTone = rowToneForResult(displayStatus);
+              const rowLabels = resultLabels(result, displayStatus, linkedFindings);
+              return (
+                <tr key={result.id} className={`${rowTone.row} align-top`}>
+                  <td className="border-b border-[#dce7d8] px-2 py-2 break-words">
+                    <div className="font-semibold text-[#183427]">{result.scenario}</div>
+                    <div className="mt-1 text-[8px] uppercase tracking-[0.08em] text-[#6f8474] sm:text-[9px]">{humanizeTestType(result.testType)}</div>
+                  </td>
+                  <td className="border-b border-[#dce7d8] px-1.5 py-2 break-words font-medium text-[#284637]">{expectedResultFor(result)}</td>
+                  <td className="border-b border-[#dce7d8] px-1.5 py-2 font-semibold text-[#314d3a]">{result.responseCode ?? '-'}</td>
+                  <td className="border-b border-[#dce7d8] px-1.5 py-2">
+                    <div className={`font-extrabold uppercase ${rowTone.status}`}>{rowLabels.severity}</div>
+                  </td>
+                  <td className="border-b border-[#dce7d8] px-1.5 py-2 break-words">
+                    <div className={`font-semibold ${rowTone.issue}`}>{rowLabels.issue}</div>
+                  </td>
+                  <td className="border-b border-[#dce7d8] px-1.5 py-2 break-words text-[#284637]">{rowLabels.action}</td>
+                  <td className="border-b border-[#dce7d8] px-1.5 py-2 break-words text-[#3f5648]">{rowLabels.explanation}</td>
+                  <td className="border-b border-[#dce7d8] px-1 py-2 text-center">
+                    <SignalFlag active={rowLabels.flags.mobilise} />
+                  </td>
+                  <td className="border-b border-[#dce7d8] px-1 py-2 text-center">
+                    <SignalFlag active={rowLabels.flags.internal} />
+                  </td>
+                  <td className="border-b border-[#dce7d8] px-1 py-2 text-center">
+                    <SignalFlag active={rowLabels.flags.unexpected} tone={rowLabels.flags.unexpected ? 'danger' : 'ok'} />
+                  </td>
+                  <td className="border-b border-[#dce7d8] px-1 py-2 text-center">
+                    <SignalFlag active={rowLabels.flags.business} tone={rowLabels.flags.business ? 'danger' : 'ok'} />
+                  </td>
+                  <td className="border-b border-[#dce7d8] px-1 py-2 break-words text-[#3f5648]">{rowLabels.keywords}</td>
+                  <td className="border-b border-[#dce7d8] px-1.5 py-2 break-words text-[#294235]">{rowLabels.findings}</td>
+                  <td className="border-b border-[#dce7d8] px-1.5 py-2 break-words text-[#294235]">{rowLabels.postman}</td>
                 </tr>
-              </thead>
-              <tbody>
-                {group.results.map((result) => {
-                  const isOpen = openId === result.id;
-                  const linkedFindings = uniqueFindings(findingsByScenario.get(normalizeScenario(result.scenario)) ?? []);
-                  const displayStatus = displayStatusForResult(result.status, linkedFindings);
-                  return (
-                    <Fragment key={result.id}>
-                      <tr className="border-t border-border">
-                        <td className="px-3 py-2">
-                          <button
-                            className="flex w-full items-start justify-between gap-3 text-left"
-                            onClick={() => setOpenId(isOpen ? null : result.id)}
-                          >
-                            <span className="min-w-0">
-                              <span className="block truncate font-medium">{result.scenario}</span>
-                              <span className="block truncate text-xs text-muted">{result.evidence}</span>
-                            </span>
-                            <ChevronDown
-                              size={16}
-                              className={`mt-1 shrink-0 transition ${isOpen ? 'rotate-180' : ''}`}
-                              aria-hidden="true"
-                            />
-                          </button>
-                        </td>
-                        <td className="px-3 py-2 align-top">
-                          <StatusBadge value={displayStatus} />
-                        </td>
-                        <td className="px-3 py-2 align-top">{result.responseCode ?? '-'}</td>
-                      </tr>
-                      {isOpen && (
-                        <tr className="border-t border-border bg-white">
-                          <td className="px-3 py-3" colSpan={3}>
-                            <TestResultDetails result={result} displayStatus={displayStatus} linkedFindings={linkedFindings} />
-                          </td>
-                        </tr>
-                      )}
-                    </Fragment>
-                  );
-                })}
-                {group.results.length === 0 && (
-                  <tr>
-                    <td className="px-3 py-4 text-sm text-muted" colSpan={3}>
-                      No checks in this group.
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </section>
-        ))}
-        {results.length === 0 && <p className="text-sm text-muted">No results yet.</p>}
+              );
+            })}
+          </tbody>
+        </table>
+        {results.length === 0 && (
+          <div className="px-4 py-5 text-sm text-[#6f7f74]">
+            No results yet.
+          </div>
+        )}
       </div>
     </div>
   );
+}
+
+function SignalFlag({ active, tone = 'ok' }: { active: boolean; tone?: 'ok' | 'danger' }) {
+  if (active) {
+    return <span className={`text-[8px] font-bold uppercase sm:text-[9px] ${tone === 'danger' ? 'text-[#9f3b32]' : 'text-[#0d8a47]'}`}>YES</span>;
+  }
+  return <span className="text-[8px] font-bold uppercase text-[#0d8a47] sm:text-[9px]">NO</span>;
+}
+
+function expectedResultFor(result: TestRun['results'][number]) {
+  const request = result.requestSnapshot;
+  const expectedStatuses =
+    request && typeof request === 'object' && !Array.isArray(request)
+      ? (request as { expectedStatuses?: unknown }).expectedStatuses
+      : undefined;
+  const validStatuses = Array.isArray(expectedStatuses)
+    ? expectedStatuses.filter((status): status is number => typeof status === 'number' && Number.isInteger(status))
+    : [];
+
+  if (validStatuses.length > 0) return `HTTP ${validStatuses.join(' or ')}`;
+
+  // Keeps existing saved runs readable while newer runs use the structured value above.
+  const evidenceMatch = result.evidence?.match(/expected(?: one of)?\s+([0-9][0-9,\s]*(?:or\s+[0-9]+)?)/i);
+  if (evidenceMatch?.[1]) return `HTTP ${evidenceMatch[1].replace(/\s+/g, ' ').trim()}`;
+
+  return 'Configured policy outcome';
+}
+
+function rowToneForResult(displayStatus: string) {
+  const normalized = displayStatus.toLowerCase();
+  if (normalized.includes('fail') || normalized.includes('critical')) {
+    return {
+      row: 'bg-[#f8e3e2]',
+      status: 'text-[#962d24]',
+      issue: 'text-[#7e241d]',
+    };
+  }
+  if (normalized.includes('finding') || normalized.includes('review') || normalized.includes('blocked')) {
+    return {
+      row: 'bg-[#f8ebd7]',
+      status: 'text-[#a45b16]',
+      issue: 'text-[#8d4f14]',
+    };
+  }
+  return {
+    row: 'bg-[#edf7ea]',
+    status: 'text-[#15803d]',
+    issue: 'text-[#1c6b34]',
+  };
+}
+
+function resultLabels(result: TestRun['results'][number], displayStatus: string, linkedFindings: Finding[]) {
+  const request = result.requestSnapshot as Record<string, unknown> | null | undefined;
+  const response = result.responseSnapshot as Record<string, unknown> | null | undefined;
+  const finding = linkedFindings[0];
+  const findingDetails = finding?.details ?? {};
+  const evidence = typeof result.evidence === 'string' ? result.evidence : '';
+  const requestAction = summarizeRequestAction(request, result.scenario, result.testType);
+  const explanation =
+    findingDetails.summary ??
+    finding?.evidence ??
+    evidence ??
+    'No issue found for this test. The response did not expose sensitive details or violate the expected behavior.';
+  const findingsText =
+    linkedFindings.length > 0
+      ? linkedFindings
+          .map((item) => item.details?.summary ?? item.issue ?? item.evidence ?? 'Finding recorded.')
+          .join(' ')
+      : responseFindingSummary(response, result.responseCode);
+  const keywords = inferKeywordSummary(findingsText, explanation, response);
+  const postman = buildPostmanGuide(request, result.scenario, result.testType, linkedFindings);
+  return {
+    severity: severityLabel(displayStatus),
+    issue: issueLabel(displayStatus, linkedFindings),
+    action: requestAction,
+    explanation,
+    flags: {
+      mobilise: mentionsAny(`${findingsText} ${explanation}`, ['mobilise']),
+      internal: mentionsAny(`${findingsText} ${explanation}`, ['internal', 'jwt', 'token']),
+      unexpected: isUnexpectedStatus(result.responseCode, displayStatus),
+      business: result.testType === 'business_rule' || mentionsAny(`${findingsText} ${explanation}`, ['business', 'unprocessable', 'validation']),
+    },
+    keywords,
+    findings: findingsText,
+    postman,
+  };
+}
+
+function severityLabel(displayStatus: string) {
+  const normalized = displayStatus.toLowerCase();
+  if (normalized.includes('fail') || normalized.includes('critical')) return 'FAIL';
+  if (normalized.includes('finding') || normalized.includes('review') || normalized.includes('blocked')) return 'REVIEW';
+  return 'PASS';
+}
+
+function issueLabel(displayStatus: string, linkedFindings: Finding[]) {
+  const finding = linkedFindings[0];
+  if (finding?.issue) return finding.issue.replace(/_/g, '-');
+  const normalized = displayStatus.toLowerCase();
+  if (normalized.includes('fail') || normalized.includes('critical')) return 'server-error';
+  if (normalized.includes('finding') || normalized.includes('review') || normalized.includes('blocked')) return 'needs-review';
+  return 'clean';
+}
+
+function summarizeRequestAction(request: Record<string, unknown> | null | undefined, scenario: string, testType: string) {
+  const headers = request?.headers && typeof request.headers === 'object' && !Array.isArray(request.headers)
+    ? (request.headers as Record<string, unknown>)
+    : null;
+  const body = request?.body;
+  if (headers) {
+    const changedHeader = Object.entries(headers).find(([key, value]) => {
+      const lower = key.toLowerCase();
+      if (['authorization', 'apikey', 'api-key', 'x-api-key', 'companycode', 'company-code', 'accept-language'].includes(lower)) {
+        return typeof value === 'string' && value.length > 0;
+      }
+      return false;
+    });
+    if (changedHeader) return `Changed header: ${changedHeader[0]} to ${String(changedHeader[1]).slice(0, 60)}`;
+  }
+  if (typeof body === 'string' && body.trim()) return `Sent body variant for ${scenario.toLowerCase()}.`;
+  if (testType === 'baseline') return 'Sent the original pasted cURL exactly as provided.';
+  return `Executed ${humanizeTestType(testType).toLowerCase()} scenario.`;
+}
+
+function responseFindingSummary(response: Record<string, unknown> | null | undefined, responseCode?: number | null) {
+  const body = response?.body;
+  const bodyText =
+    typeof body === 'string'
+      ? body
+      : body && typeof body === 'object'
+        ? JSON.stringify(body)
+        : '';
+  if (bodyText) {
+    if (/jwt/i.test(bodyText)) return 'JWT or token-related detail present in the response.';
+    if (/mobilise/i.test(bodyText) || /internal/i.test(bodyText)) return 'Potential internal or business detail observed in response.';
+    if (/unprocessable entity/i.test(bodyText)) return 'Business or API behavior returned unprocessable entity.';
+  }
+  if (responseCode && responseCode >= 500) return `Server error returned: HTTP ${responseCode}.`;
+  return 'None';
+}
+
+function inferKeywordSummary(findingsText: string, explanation: string, response: Record<string, unknown> | null | undefined) {
+  const source = `${findingsText} ${explanation}`.toLowerCase();
+  if (source.includes('unprocessable entity')) return 'unprocessable entity';
+  if (source.includes('jwt')) return 'jwt payload';
+  if (source.includes('internal')) return 'internal detail';
+  const body = response?.body;
+  if (typeof body === 'string' && body.toLowerCase().includes('business')) return 'business signal';
+  return 'None';
+}
+
+function mentionsAny(source: string, values: string[]) {
+  const normalized = source.toLowerCase();
+  return values.some((value) => normalized.includes(value));
+}
+
+function isUnexpectedStatus(responseCode?: number | null, displayStatus?: string) {
+  if (!responseCode) return false;
+  if (responseCode >= 500) return true;
+  return Boolean(displayStatus && displayStatus.toLowerCase().includes('finding'));
+}
+
+function humanizeTestType(value: string) {
+  return value.replace(/_/g, ' ');
+}
+
+function buildPostmanGuide(
+  request: Record<string, unknown> | null | undefined,
+  scenario: string,
+  testType: string,
+  linkedFindings: Finding[],
+) {
+  const primaryFinding = linkedFindings[0];
+  const detailSteps = primaryFinding?.details?.stepsToReproducePostman?.filter(Boolean) ?? [];
+  if (detailSteps.length > 0) {
+    return compressPostmanSteps(detailSteps);
+  }
+
+  const reproduction = primaryFinding?.details?.reproductionRequest;
+  const method =
+    typeof reproduction?.method === 'string'
+      ? reproduction.method
+      : typeof request?.method === 'string'
+        ? request.method
+        : 'Use the original method';
+  const url =
+    typeof reproduction?.url === 'string'
+      ? reproduction.url
+      : typeof request?.url === 'string'
+        ? request.url
+        : 'the endpoint URL';
+  const headersSource =
+    reproduction?.headers && typeof reproduction.headers === 'object'
+      ? reproduction.headers
+      : request?.headers && typeof request.headers === 'object' && !Array.isArray(request.headers)
+        ? (request.headers as Record<string, unknown>)
+        : null;
+  const body = reproduction?.body ?? request?.body;
+  const headerChange = headersSource
+    ? Object.entries(headersSource).find(([key, value]) => {
+        const lower = key.toLowerCase();
+        return (
+          ['authorization', 'apikey', 'api-key', 'x-api-key', 'companycode', 'company-code', 'accept-language'].includes(lower) &&
+          typeof value === 'string' &&
+          value.length > 0
+        );
+      })
+    : null;
+
+  const scenarioSpecificGuide = scenarioSpecificPostmanGuide({
+    scenario,
+    testType,
+    method,
+    url,
+    headersSource,
+    body,
+  });
+  if (scenarioSpecificGuide) return scenarioSpecificGuide;
+
+  if (testType === 'baseline') {
+    return `Replay ${method} ${url} in Postman exactly as captured.`;
+  }
+  if (headerChange) {
+    return `Send ${method} ${url}, then set ${headerChange[0]} to ${String(headerChange[1]).slice(0, 36)} in Headers and resend.`;
+  }
+  if (typeof body === 'string' && body.trim()) {
+    return `Send ${method} ${url}, then apply the scenario body change in Postman before resending.`;
+  }
+  return `Open ${method} ${url} in Postman and recreate the ${scenario.toLowerCase()} variation.`;
+}
+
+function compressPostmanSteps(steps: string[]) {
+  const cleaned = steps
+    .map((step) => step.replace(/^Step\s*\d+[:.)-]?\s*/i, '').trim())
+    .filter(Boolean);
+  if (cleaned.length === 0) return 'Recreate the same scenario in Postman and resend the request.';
+  return cleaned.slice(0, 3).join(' ');
+}
+
+function scenarioSpecificPostmanGuide({
+  scenario,
+  testType,
+  method,
+  url,
+  headersSource,
+  body,
+}: {
+  scenario: string;
+  testType: string;
+  method: string;
+  url: string;
+  headersSource: Record<string, unknown> | null;
+  body: unknown;
+}) {
+  const normalizedScenario = scenario.toLowerCase();
+  const authHeaderName = findHeaderName(headersSource, 'authorization') ?? 'Authorization';
+  const authHeaderValue = headerValue(headersSource, authHeaderName);
+  const parsedUrl = safeUrl(url);
+
+  if (normalizedScenario === 'missing auth header') {
+    return `Send ${method} ${url} in Postman after removing the ${authHeaderName} header.`;
+  }
+  if (normalizedScenario === 'empty bearer token') {
+    return `Send ${method} ${url} with ${authHeaderName}: Bearer and no token value.`;
+  }
+  if (normalizedScenario === 'wrong authorization scheme') {
+    return `Send ${method} ${url} with ${authHeaderName} changed from Bearer to Basic using the same token value.`;
+  }
+  if (normalizedScenario === 'malformed bearer token') {
+    return `Send ${method} ${url} with ${authHeaderName}: Bearer invalid-token.`;
+  }
+  if (normalizedScenario === 'expired jwt token') {
+    return `Send ${method} ${url} with an expired JWT in ${authHeaderName} by setting its exp claim to a past value.`;
+  }
+  if (normalizedScenario === 'jwt invalid signature') {
+    return `Send ${method} ${url} with the same JWT payload but a broken signature in ${authHeaderName}.`;
+  }
+  if (normalizedScenario === 'jwt alg none') {
+    return `Send ${method} ${url} with a JWT whose header uses alg none and an empty signature.`;
+  }
+  if (normalizedScenario.startsWith('jwt claim mismatch ')) {
+    const claim = scenario.replace(/^JWT claim mismatch\s+/i, '').trim();
+    return `Send ${method} ${url} with ${authHeaderName} containing a JWT where ${claim} is changed to another tenant or owner value.`;
+  }
+  if (normalizedScenario.startsWith('tamper ')) {
+    const field = scenario.replace(/^Tamper\s+/i, '').trim();
+    if (parsedUrl?.searchParams.has(field)) {
+      return `Send ${method} ${url} after changing the ${field} query value to a different tenant or owner identifier.`;
+    }
+    if (findHeaderName(headersSource, field)) {
+      return `Send ${method} ${url} after changing the ${field} header to another tenant or owner value.`;
+    }
+    if (body && typeof body === 'object') {
+      return `Send ${method} ${url} after editing the ${field} field in the request body to a different tenant or owner value.`;
+    }
+    return `Send ${method} ${url} after tampering with ${field} to another tenant or owner value.`;
+  }
+  if (normalizedScenario.startsWith('missing required ')) {
+    const target = scenario.replace(/^Missing required\s+/i, '').trim();
+    return `Send ${method} ${url} after removing ${target} from the request before resending in Postman.`;
+  }
+  if (normalizedScenario.startsWith('wrong method ')) {
+    const altMethod = scenario.replace(/^Wrong method\s+/i, '').trim().toUpperCase();
+    return `Resend ${url} in Postman using ${altMethod} instead of ${method}.`;
+  }
+  if (normalizedScenario.startsWith('invalid ')) {
+    const field = scenario.replace(/^Invalid\s+/i, '').trim();
+    return `Send ${method} ${url} after replacing ${field} with an invalid value in Postman.`;
+  }
+  if (normalizedScenario === 'unsupported accept header') {
+    return `Send ${method} ${url} with Accept set to an unsupported media type in Postman.`;
+  }
+  if (normalizedScenario.startsWith('injection probe ')) {
+    const field = scenario.replace(/^Injection probe\s+/i, '').trim();
+    return `Send ${method} ${url} after inserting the injection payload into ${field} in Postman.`;
+  }
+  if (normalizedScenario.startsWith('prompt injection probe ')) {
+    const field = scenario.replace(/^Prompt injection probe\s+/i, '').trim();
+    return `Send ${method} ${url} after placing the prompt injection text in ${field} and resend in Postman.`;
+  }
+  if (normalizedScenario.startsWith('business rule:')) {
+    return `Replay ${method} ${url} in Postman and apply the business-rule input change described by this scenario before resending.`;
+  }
+  if (testType === 'performance_concurrency') {
+    return `Open ${method} ${url} in Postman Runner and execute the same request concurrently for this probe.`;
+  }
+  if (testType === 'rate_limit') {
+    return `Open ${method} ${url} in Postman Runner and send the same request rapidly in sequence to reproduce the rate-limit probe.`;
+  }
+  if (testType === 'performance_stability') {
+    return `Replay ${method} ${url} several times in Postman and compare latency across repeated sends.`;
+  }
+  if (authHeaderValue && normalizedScenario.includes('jwt')) {
+    return `Send ${method} ${url} with the JWT in ${authHeaderName} modified to match this scenario, then resend in Postman.`;
+  }
+  return null;
+}
+
+function findHeaderName(headers: Record<string, unknown> | null, name: string) {
+  if (!headers) return null;
+  const match = Object.keys(headers).find((key) => key.toLowerCase() === name.toLowerCase());
+  return match ?? null;
+}
+
+function headerValue(headers: Record<string, unknown> | null, name: string) {
+  if (!headers) return null;
+  const match = Object.entries(headers).find(([key]) => key.toLowerCase() === name.toLowerCase());
+  return match ? String(match[1]) : null;
+}
+
+function safeUrl(value: string) {
+  try {
+    return new URL(value);
+  } catch {
+    return null;
+  }
 }
 
 function groupFindingsByScenario(findings: Finding[]): Map<string, Finding[]> {
@@ -2747,115 +3080,4 @@ function normalizeScenario(value: string): string {
 function displayStatusForResult(status: string, linkedFindings: Finding[]): string {
   if (status === 'passed' && linkedFindings.length > 0) return 'completed_with_finding';
   return status;
-}
-
-function TestResultDetails({
-  result,
-  displayStatus,
-  linkedFindings,
-}: {
-  result: TestRun['results'][number];
-  displayStatus: string;
-  linkedFindings: Finding[];
-}) {
-  const request = result.requestSnapshot as Record<string, unknown> | null | undefined;
-  const response = result.responseSnapshot as Record<string, unknown> | null | undefined;
-  const explainability =
-    request?.explainability && typeof request.explainability === 'object' && !Array.isArray(request.explainability)
-      ? (request.explainability as Record<string, unknown>)
-      : null;
-  const probeDetails =
-    request?.probeDetails && typeof request.probeDetails === 'object' && !Array.isArray(request.probeDetails)
-      ? (request.probeDetails as Record<string, unknown>)
-      : null;
-
-  return (
-    <div className="space-y-4 text-sm">
-      <DetailBlock title="Execution">
-        <dl className="grid gap-2 sm:grid-cols-2">
-          <DetailItem label="Test type" value={result.testType} />
-          <DetailItem label="Scenario" value={result.scenario} />
-          <DetailItem label="Status" value={displayStatus} />
-          <DetailItem label="Response code" value={result.responseCode ?? 'N/A'} />
-          <DetailItem label="Response time" value={result.responseTime ? `${result.responseTime}ms` : 'N/A'} />
-          <DetailItem label="Evidence" value={result.evidence ?? 'N/A'} />
-        </dl>
-      </DetailBlock>
-
-      {explainability && (
-        <DetailBlock title="Why this test ran">
-          <dl className="grid gap-2 sm:grid-cols-2">
-            <DetailItem label="Reason" value={String(explainability.whyThisRan ?? 'N/A')} />
-            <DetailItem label="Expected status source" value={String(explainability.expectedStatusSource ?? 'N/A')} />
-            <DetailItem label="Rule source" value={String(explainability.ruleSource ?? 'N/A')} />
-            <DetailItem label="Policy source" value={String(explainability.policySource ?? 'N/A')} />
-            <DetailItem label="Auth decision" value={String(explainability.authDecision ?? 'N/A')} />
-            {Boolean(explainability.blockedReason) && <DetailItem label="Blocked reason" value={String(explainability.blockedReason)} />}
-          </dl>
-        </DetailBlock>
-      )}
-
-      {probeDetails && (
-        <DetailBlock title="Probe details">
-          <dl className="grid gap-2 sm:grid-cols-2">
-            <DetailItem label="Objective" value={String(probeDetails.objective ?? 'N/A')} />
-            <DetailItem
-              label="Sequence"
-              value={
-                probeDetails.sequence && probeDetails.total
-                  ? `${String(probeDetails.sequence)} of ${String(probeDetails.total)}`
-                  : 'N/A'
-              }
-            />
-            <DetailItem label="Intensity" value={String(probeDetails.intensity ?? 'N/A')} />
-            <DetailItem label="Expected signal" value={String(probeDetails.expectedSignal ?? 'N/A')} />
-          </dl>
-        </DetailBlock>
-      )}
-
-      {linkedFindings.length > 0 && (
-        <DetailBlock title="Linked findings">
-          <ul className="list-disc space-y-1 pl-5">
-            {linkedFindings.map((finding, index) => (
-              <li key={`${finding.id}-${index}`}>
-                <span className="font-medium">{finding.details?.title ?? finding.issue}</span>
-                <span className="text-muted"> - {finding.details?.severity ?? finding.severity}</span>
-              </li>
-            ))}
-          </ul>
-        </DetailBlock>
-      )}
-
-      {request && (
-        <DetailBlock title="Request snapshot">
-          <dl className="mb-2 grid gap-2 sm:grid-cols-2">
-            <DetailItem label="Method" value={String(request.method ?? 'N/A')} />
-            <DetailItem label="URL" value={String(request.url ?? 'N/A')} />
-          </dl>
-          {'headers' in request && <JsonBlock label="Headers" value={request.headers} />}
-          {'body' in request && request.body !== undefined && request.body !== null && request.body !== '' && (
-            <JsonBlock label="Body" value={request.body} />
-          )}
-        </DetailBlock>
-      )}
-
-      {response && (
-        <DetailBlock title="Response snapshot">
-          {'headers' in response && <JsonBlock label="Headers" value={response.headers} />}
-          {'body' in response && <JsonBlock label="Body" value={response.body} />}
-        </DetailBlock>
-      )}
-    </div>
-  );
-}
-
-function JsonBlock({ label, value }: { label: string; value: unknown }) {
-  return (
-    <div className="mt-2">
-      <p className="mb-1 text-xs text-muted">{label}</p>
-      <pre className="max-h-64 overflow-auto rounded-md bg-slate-950 p-3 text-xs text-slate-50">
-        {typeof value === 'string' ? value : JSON.stringify(value, null, 2)}
-      </pre>
-    </div>
-  );
 }

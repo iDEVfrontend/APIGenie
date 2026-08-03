@@ -9,6 +9,6 @@ export function register(input: { email: string; password: string; fullName?: st
   return apiRequest<AuthResponse>('/auth/register', { method: 'POST', body: input });
 }
 
-export function logout(refreshToken: string) {
-  return apiRequest<{ success: boolean }>('/auth/logout', { method: 'POST', body: { refreshToken } });
+export function logout() {
+  return apiRequest<{ success: boolean }>('/auth/logout', { method: 'POST' });
 }

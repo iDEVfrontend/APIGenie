@@ -1,21 +1,30 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
+import { lookup } from 'dns/promises';
 import { isIP } from 'net';
 import { EffectiveValidationPolicy } from '../../../config/validation.config';
 import { TestCase } from '../types/testing.types';
 
 @Injectable()
 export class SafetyPolicyService {
-  assertTargetAllowed(url: string, policy: EffectiveValidationPolicy) {
+  async assertTargetAllowed(url: string, policy: EffectiveValidationPolicy): Promise<ResolvedTarget> {
     const parsed = new URL(url);
     if (!policy.allowedProtocols.includes(parsed.protocol)) {
       throw new BadRequestException(`Protocol ${parsed.protocol} is not allowed by policy`);
     }
-    if (policy.allowedDomains.length > 0 && !policy.allowedDomains.includes(parsed.hostname)) {
+    const hostname = parsed.hostname.replace(/\.$/, '').toLowerCase();
+    const allowedDomains = policy.allowedDomains.map((domain) => domain.replace(/\.$/, '').toLowerCase());
+    if (allowedDomains.length > 0 && !allowedDomains.includes(hostname)) {
       throw new BadRequestException('Target domain is not allowed by policy');
     }
-    if (policy.blockPrivateNetworks && this.isPrivateTarget(parsed.hostname)) {
+    if (policy.blockPrivateNetworks && this.isPrivateTarget(hostname)) {
       throw new BadRequestException('Private or localhost targets are blocked by policy');
     }
+
+    const addresses = await this.resolve(hostname);
+    if (policy.blockPrivateNetworks && addresses.some((address) => this.isPrivateTarget(address))) {
+      throw new BadRequestException('Target resolves to a private, reserved, or localhost address');
+    }
+    return { protocol: parsed.protocol, hostname, addresses };
   }
 
   apply(testCases: TestCase[], policy: EffectiveValidationPolicy): TestCase[] {
@@ -53,11 +62,37 @@ export class SafetyPolicyService {
 
   private isPrivateTarget(hostname: string): boolean {
     const lower = hostname.toLowerCase();
-    if (['localhost', '127.0.0.1', '::1'].includes(lower)) return true;
+    if (lower === 'localhost' || lower.endsWith('.localhost')) return true;
     if (isIP(lower) === 0) return false;
-    if (lower.startsWith('10.')) return true;
-    if (lower.startsWith('192.168.')) return true;
-    if (/^172\.(1[6-9]|2\d|3[0-1])\./.test(lower)) return true;
-    return lower.startsWith('169.254.');
+    if (lower.includes(':')) {
+      const normalized = lower.replace(/^::ffff:/, '');
+      if (normalized !== lower) return this.isPrivateTarget(normalized);
+      return lower === '::' || lower === '::1' || lower.startsWith('fc') || lower.startsWith('fd') || lower.startsWith('fe80:');
+    }
+    const [first = 0, second = 0] = lower.split('.').map(Number);
+    return (
+      first === 0 ||
+      first === 10 ||
+      first === 127 ||
+      (first === 100 && second >= 64 && second <= 127) ||
+      (first === 169 && second === 254) ||
+      (first === 172 && second >= 16 && second <= 31) ||
+      (first === 192 && second === 168) ||
+      (first === 198 && (second === 18 || second === 19)) ||
+      first >= 224
+    );
+  }
+
+  private async resolve(hostname: string): Promise<string[]> {
+    if (isIP(hostname) !== 0) return [hostname];
+    try {
+      const records = await lookup(hostname, { all: true, verbatim: true });
+      if (records.length === 0) throw new Error('No DNS records');
+      return [...new Set(records.map((record) => record.address))];
+    } catch {
+      throw new BadRequestException('Target hostname could not be resolved safely');
+    }
   }
 }
+
+export type ResolvedTarget = { protocol: string; hostname: string; addresses: string[] };

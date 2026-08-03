@@ -47,37 +47,32 @@ export class AuthService {
   }
 
   async refresh(refreshToken: string, metadata?: { userAgent?: string; ipAddress?: string }) {
-    const tokenRecords = await this.prisma.refreshToken.findMany({
-      where: { revokedAt: null, expiresAt: { gt: new Date() } },
-      include: { user: true },
-    });
-
-    for (const record of tokenRecords) {
-      if (await compare(refreshToken, record.tokenHash)) {
-        await this.prisma.refreshToken.update({
-          where: { id: record.id },
-          data: { revokedAt: new Date() },
-        });
-        return this.issueTokenPair(record.user.id, record.user.email, record.user.role, metadata);
-      }
+    const record = await this.findValidRefreshToken(refreshToken);
+    if (record) {
+      await this.prisma.refreshToken.update({ where: { id: record.id }, data: { revokedAt: new Date() } });
+      return {
+        user: { id: record.user.id, email: record.user.email, fullName: record.user.fullName, role: record.user.role },
+        ...(await this.issueTokenPair(record.user.id, record.user.email, record.user.role, metadata)),
+      };
     }
 
     throw new UnauthorizedException('Invalid refresh token');
   }
 
   async logout(refreshToken: string) {
-    const tokenRecords = await this.prisma.refreshToken.findMany({
-      where: { revokedAt: null },
-    });
-    for (const record of tokenRecords) {
-      if (await compare(refreshToken, record.tokenHash)) {
-        await this.prisma.refreshToken.update({
-          where: { id: record.id },
-          data: { revokedAt: new Date() },
-        });
-      }
-    }
+    const record = await this.findValidRefreshToken(refreshToken);
+    if (record) await this.prisma.refreshToken.update({ where: { id: record.id }, data: { revokedAt: new Date() } });
     return { success: true };
+  }
+
+  private async findValidRefreshToken(refreshToken: string) {
+    const [selector, secret] = refreshToken.split('.', 2);
+    if (!selector || !secret) return null;
+    const record = await this.prisma.refreshToken.findFirst({
+      where: { selector, revokedAt: null, expiresAt: { gt: new Date() } },
+      include: { user: true },
+    });
+    return record && (await compare(secret, record.tokenHash)) ? record : null;
   }
 
   private sign(id: string, email: string, role: string): string {
@@ -90,11 +85,14 @@ export class AuthService {
     role: string,
     metadata?: { userAgent?: string; ipAddress?: string },
   ) {
-    const refreshToken = randomUUID();
+    const selector = randomUUID();
+    const secret = randomUUID();
+    const refreshToken = `${selector}.${secret}`;
     await this.prisma.refreshToken.create({
       data: {
         userId: id,
-        tokenHash: await hash(refreshToken, 12),
+        selector,
+        tokenHash: await hash(secret, 12),
         userAgent: metadata?.userAgent,
         ipAddress: metadata?.ipAddress,
         expiresAt: new Date(Date.now() + 1000 * 60 * 60 * 24 * 30),
